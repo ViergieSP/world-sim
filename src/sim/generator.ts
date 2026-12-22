@@ -148,7 +148,7 @@ export function generateWorldData(seed: string, factionCount = 5): GeneratedWorl
       year: 1,
       month: 1,
       category: "DIPLOMACY",
-      summary: `A new chronicle began under seed "${seed}". Five powers staked their claims across the realm.`,
+      summary: `A new chronicle began under seed "${seed}". ${factions.length} ${factions.length === 1 ? "power" : "powers"} staked ${factions.length === 1 ? "its claim" : "their claims"} across the realm.`,
     },
   };
 }

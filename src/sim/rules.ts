@@ -224,6 +224,7 @@ function runDiplomacyPhase(
 
     const avgAgg = (a.aggression + b.aggression) / 2;
     let delta = 0;
+    let diplomaticEventKind: "FRICTION" | "ACCORD" | "DISPUTE" | null = null;
 
     if (rel.state === "WAR") {
       delta = Math.round(rng.range(-5, -1));
@@ -239,12 +240,7 @@ function runDiplomacyPhase(
       if (rng.next() < 0.025) {
         const penalty = rng.int(10, 20);
         delta -= penalty;
-        events.push({
-          year: world.year,
-          month: world.month,
-          category: "DIPLOMACY",
-          summary: `A bitter dispute strained the alliance between ${a.name} and ${b.name} (${-penalty} opinion).`,
-        });
+        diplomaticEventKind = "DISPUTE";
       }
     } else {
       // Neutral baseline drift from aggression & resource envy.
@@ -268,25 +264,47 @@ function runDiplomacyPhase(
       if (eventRoll < 0.04) {
         const penalty = rng.int(7, 15);
         delta -= penalty;
-        events.push({
-          year: world.year,
-          month: world.month,
-          category: "DIPLOMACY",
-          summary: `Border friction between ${a.name} and ${b.name} soured relations (${-penalty} opinion).`,
-        });
+        diplomaticEventKind = "FRICTION";
       } else if (eventRoll > 0.96) {
         const bonus = rng.int(7, 15);
         delta += bonus;
+        diplomaticEventKind = "ACCORD";
+      }
+    }
+
+    const prevOpinion = rel.opinion;
+    rel.opinion = clamp(rel.opinion + delta, -100, 100);
+    const actualDelta = rel.opinion - prevOpinion;
+
+    if (diplomaticEventKind) {
+      const deltaLabel =
+        actualDelta === 0
+          ? "opinion unchanged"
+          : `${actualDelta > 0 ? `+${actualDelta}` : actualDelta} opinion`;
+
+      if (diplomaticEventKind === "FRICTION") {
         events.push({
           year: world.year,
           month: world.month,
           category: "DIPLOMACY",
-          summary: `Envoys from ${a.name} and ${b.name} signed a merchant accord (+${bonus} opinion).`,
+          summary: `Border friction between ${a.name} and ${b.name} soured relations (${deltaLabel}).`,
+        });
+      } else if (diplomaticEventKind === "ACCORD") {
+        events.push({
+          year: world.year,
+          month: world.month,
+          category: "DIPLOMACY",
+          summary: `Envoys from ${a.name} and ${b.name} signed a merchant accord (${deltaLabel}).`,
+        });
+      } else {
+        events.push({
+          year: world.year,
+          month: world.month,
+          category: "DIPLOMACY",
+          summary: `A bitter dispute strained the alliance between ${a.name} and ${b.name} (${deltaLabel}).`,
         });
       }
     }
-
-    rel.opinion = clamp(rel.opinion + delta, -100, 100);
 
     // State transitions.
     if (rel.state === "NEUTRAL") {

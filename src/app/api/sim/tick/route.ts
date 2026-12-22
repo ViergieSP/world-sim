@@ -8,7 +8,13 @@ export async function POST(request: NextRequest) {
 
     if (rawBody.trim().length > 0) {
       const parsed: unknown = JSON.parse(rawBody);
-      if (parsed && typeof parsed === "object" && "steps" in parsed) {
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return NextResponse.json(
+          { error: "Request body must be a JSON object." },
+          { status: 400 }
+        );
+      }
+      if ("steps" in parsed) {
         const candidate = (parsed as { steps: unknown }).steps;
         if (typeof candidate !== "number" || !Number.isInteger(candidate)) {
           return NextResponse.json(
@@ -34,6 +40,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
     const message = error instanceof Error ? error.message : "Simulation tick failed.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const status = message.includes("not been initialized") ? 404 : 500;
+    return NextResponse.json({ error: message }, { status });
   }
 }

@@ -172,20 +172,19 @@ export async function advanceTick(): Promise<SimStateResponse> {
 export async function advanceTicks(
   steps = 1
 ): Promise<{ state: SimStateResponse; ticksProcessed: number; eventsGenerated: number }> {
-  const validSteps = Math.trunc(steps);
-  if (!Number.isFinite(validSteps) || validSteps < 1 || validSteps > 1200) {
+  if (!Number.isInteger(steps) || steps < 1 || steps > 1200) {
     throw new RangeError("steps must be an integer between 1 and 1200.");
   }
 
   return withDbLock(async () => {
     const result = await prisma.$transaction(
-      (tx) => persistTicksTransaction(tx, validSteps),
+      (tx) => persistTicksTransaction(tx, steps),
       { timeout: TRANSACTION_TIMEOUT_MS }
     );
 
     return {
       ...result,
-      ticksProcessed: validSteps,
+      ticksProcessed: steps,
     };
   });
 }

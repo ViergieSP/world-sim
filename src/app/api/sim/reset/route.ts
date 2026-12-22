@@ -8,10 +8,22 @@ export async function POST(request: NextRequest) {
 
     if (rawBody.trim().length > 0) {
       const parsed: unknown = JSON.parse(rawBody);
-      if (parsed && typeof parsed === "object" && "seed" in parsed) {
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return NextResponse.json(
+          { error: "Request body must be a JSON object." },
+          { status: 400 }
+        );
+      }
+      if ("seed" in parsed) {
         const candidate = (parsed as { seed: unknown }).seed;
+        if (candidate !== undefined && typeof candidate !== "string") {
+          return NextResponse.json(
+            { error: "seed must be a string." },
+            { status: 400 }
+          );
+        }
         if (typeof candidate === "string") {
-          seed = candidate.slice(0, 64);
+          seed = candidate.trim().slice(0, 64);
         }
       }
     }
