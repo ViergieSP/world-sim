@@ -191,14 +191,14 @@ function runEconomyPhase(
       const desertions = Math.min(faction.manpower - 1, Math.round(faction.manpower * 0.015));
       if (desertions > 0) {
         faction.manpower -= desertions;
-      }
-      if (rng.next() < 0.25) {
-        events.push({
-          year: world.year,
-          month: world.month,
-          category: "ECONOMY",
-          summary: `${faction.name}'s treasury ran dry; ${desertions} unpaid troops deserted.`,
-        });
+        if (rng.next() < 0.25) {
+          events.push({
+            year: world.year,
+            month: world.month,
+            category: "ECONOMY",
+            summary: `${faction.name}'s treasury ran dry; ${desertions} unpaid ${desertions === 1 ? "troop" : "troops"} deserted.`,
+          });
+        }
       }
     } else {
       faction.gold = nextGold;
@@ -228,7 +228,24 @@ function runDiplomacyPhase(
     if (rel.state === "WAR") {
       delta = Math.round(rng.range(-5, -1));
     } else if (rel.state === "ALLIED") {
-      delta = Math.round(rng.range(0, 3) - (avgAgg > 0.72 ? 1 : 0));
+      delta = Math.round(rng.range(-1, 2) - (avgAgg > 0.56 ? 1 : 0));
+
+      const envy =
+        (a.food === 0 && b.food > 500) || (b.food === 0 && a.food > 500);
+      if (envy) {
+        delta -= 2;
+      }
+
+      if (rng.next() < 0.025) {
+        const penalty = rng.int(10, 20);
+        delta -= penalty;
+        events.push({
+          year: world.year,
+          month: world.month,
+          category: "DIPLOMACY",
+          summary: `A bitter dispute strained the alliance between ${a.name} and ${b.name} (${-penalty} opinion).`,
+        });
+      }
     } else {
       // Neutral baseline drift from aggression & resource envy.
       if (avgAgg > 0.56) {
@@ -429,7 +446,7 @@ function runConflictPhase(
         year: world.year,
         month: world.month,
         category: "COLLAPSE",
-        summary: `A pyrrhic clash shattered ${winner.name} even as they struck down ${loser.name}'s forces.`,
+        summary: `${winner.name} collapsed from catastrophic losses despite winning the field against ${loser.name}; ${loser.name} survived and seized ${spoilsGold} gold, ${spoilsFood} food.`,
       });
     } else if (!winnerAlive && !loserAlive) {
       winner.gold = 0;
