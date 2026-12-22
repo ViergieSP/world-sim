@@ -1,13 +1,57 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Get a free hosted Postgres database in seconds: `npx create-db`
-
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
 }
 
 datasource db {
-  provider = "postgresql"
+  provider = "sqlite"
+}
+
+model World {
+  id    Int    @id @default(autoincrement())
+  tick  Int    @default(0)
+  year  Int    @default(1)
+  month Int    @default(1)
+  seed  String
+}
+
+model Faction {
+  id         Int    @id @default(autoincrement())
+  name       String @unique
+  gold       Int
+  manpower   Int
+  food       Int
+  aggression Float
+  status     String @default("ACTIVE") // "ACTIVE" | "FALLEN"
+
+  relationshipsAsA Relationship[] @relation("RelationshipFactionA")
+  relationshipsAsB Relationship[] @relation("RelationshipFactionB")
+
+  @@index([status])
+}
+
+model Relationship {
+  id         Int    @id @default(autoincrement())
+  factionAId Int
+  factionBId Int
+  opinion    Int    @default(0) // -100 to 100
+  state      String @default("NEUTRAL") // "NEUTRAL" | "ALLIED" | "WAR"
+
+  factionA Faction @relation("RelationshipFactionA", fields: [factionAId], references: [id], onDelete: Cascade)
+  factionB Faction @relation("RelationshipFactionB", fields: [factionBId], references: [id], onDelete: Cascade)
+
+  @@unique([factionAId, factionBId])
+  @@index([state])
+}
+
+model EventLog {
+  id        Int      @id @default(autoincrement())
+  year      Int
+  month     Int
+  category  String   // "ECONOMY" | "DIPLOMACY" | "WAR" | "COLLAPSE"
+  summary   String
+  createdAt DateTime @default(now())
+
+  @@index([year, month])
+  @@index([category])
 }
