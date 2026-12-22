@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EVENT_CATEGORIES,
   EventCategory,
@@ -42,6 +42,51 @@ const RELATION_STYLES: Record<string, string> = {
   ALLIED: "border-sky-500/40 bg-sky-950/40 text-sky-300",
   NEUTRAL: "border-zinc-800 bg-zinc-900/70 text-zinc-400",
 };
+const NUMBER_FORMAT = new Intl.NumberFormat("en-US");
+
+function formatNumber(value: number): string {
+  return NUMBER_FORMAT.format(value);
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
+
+async function readJsonResponse<T>(res: Response): Promise<T> {
+  const text = await res.text();
+  let data: unknown = null;
+
+  if (text.trim().length > 0) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      const statusLabel = res.statusText ? `${res.status} ${res.statusText}` : `${res.status}`;
+      throw new Error(
+        res.ok
+          ? "Server returned an invalid JSON response."
+          : `Request failed (${statusLabel}).`
+      );
+    }
+  }
+
+  if (!res.ok) {
+    const serverError =
+      data &&
+      typeof data === "object" &&
+      "error" in data &&
+      typeof (data as { error: unknown }).error === "string"
+        ? (data as { error: string }).error
+        : null;
+    const statusLabel = res.statusText ? `${res.status} ${res.statusText}` : `${res.status}`;
+    throw new Error(serverError ?? `Request failed (${statusLabel}).`);
+  }
+
+  if (!data || typeof data !== "object") {
+    throw new Error("Server returned an empty or unexpected response.");
+  }
+
+  return data as T;
+}
 
 function formatDateTag(year: number, month: number): string {
   return `Y${String(year).padStart(3, "0")}·M${String(month).padStart(2, "0")}`;
@@ -69,7 +114,7 @@ function ResourceBar({
           {label}
         </span>
         <span className={`font-mono tabular-nums ${warning ? "text-rose-300" : "text-zinc-200"}`}>
-          {value.toLocaleString()}
+          {formatNumber(value)}
         </span>
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
@@ -88,18 +133,53 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("ALL");
   const [confirmReset, setConfirmReset] = useState(false);
+  const filterAbortRef = useRef<AbortController | null>(null);
+  const filterReqIdRef = useRef(0);
 
-  const fetchFilteredState = useCallback(async (filter: CategoryFilter) => {
+  const cancelPendingFilterFetch = useCallback(() => {
+    filterAbortRef.current?.abort();
+    filterAbortRef.current = null;
+    filterReqIdRef.current += 1;
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      filterAbortRef.current?.abort();
+    };
+  }, []);
+
+  const fetchFilteredState = useCallback(async (filter: CategoryFilter): Promise<boolean> => {
+    filterAbortRef.current?.abort();
+    const controller = new AbortController();
+    filterAbortRef.current = controller;
+    const reqId = ++filterReqIdRef.current;
+
     const query = filter === "ALL" ? "" : `?category=${encodeURIComponent(filter)}`;
-    const res = await fetch(`/api/sim/state${query}`, { cache: "no-store" });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || "Failed to fetch world state.");
+    try {
+      const res = await fetch(`/api/sim/state${query}`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      const data = await readJsonResponse<SimStateResponse>(res);
+      if (reqId !== filterReqIdRef.current) {
+        return false;
+      }
+      setState(data);
+      return true;
+    } catch (err) {
+      if (isAbortError(err) || reqId !== filterReqIdRef.current) {
+        return false;
+      }
+      throw err;
+    } finally {
+      if (filterAbortRef.current === controller) {
+        filterAbortRef.current = null;
+      }
     }
-    setState(data as SimStateResponse);
   }, []);
 
   const handleAdvance = async (steps: number, label: string) => {
+    cancelPendingFilterFetch();
     setBusyAction(label);
     setError(null);
     setConfirmReset(false);
@@ -110,20 +190,28 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ steps }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Tick request failed.");
-      }
+      const data = await readJsonResponse<SimStateResponse>(res);
+      const nextUnfilteredState: SimStateResponse = {
+        world: data.world,
+        factions: data.factions,
+        relationships: data.relationships,
+        eventLogs: data.eventLogs,
+      };
 
       if (categoryFilter === "ALL") {
-        setState({
-          world: data.world,
-          factions: data.factions,
-          relationships: data.relationships,
-          eventLogs: data.eventLogs,
-        });
+        setState(nextUnfilteredState);
       } else {
-        await fetchFilteredState(categoryFilter);
+        try {
+          await fetchFilteredState(categoryFilter);
+        } catch (refreshErr) {
+          setState(nextUnfilteredState);
+          setCategoryFilter("ALL");
+          setError(
+            `Simulation advanced, but failed to refresh ${categoryFilter} events: ${
+              refreshErr instanceof Error ? refreshErr.message : "Unknown error."
+            } Showing ALL latest events.`
+          );
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to advance simulation.");
@@ -138,18 +226,16 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
       return;
     }
 
+    cancelPendingFilterFetch();
     setBusyAction("reset");
     setError(null);
     setConfirmReset(false);
 
     try {
       const res = await fetch("/api/sim/reset", { method: "POST" });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Failed to reset world.");
-      }
+      const data = await readJsonResponse<SimStateResponse>(res);
       setCategoryFilter("ALL");
-      setState(data as SimStateResponse);
+      setState(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reset world.");
     } finally {
@@ -158,10 +244,13 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
   };
 
   const handleCategoryChange = async (next: CategoryFilter) => {
-    setCategoryFilter(next);
+    if (busyAction !== null) return;
     setError(null);
     try {
-      await fetchFilteredState(next);
+      const applied = await fetchFilteredState(next);
+      if (applied) {
+        setCategoryFilter(next);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to filter events.");
     }
@@ -198,8 +287,23 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
     };
   }, [state]);
 
-  const factionNameById = useMemo(() => {
-    return new Map((state?.factions ?? []).map((f) => [f.id, f.name]));
+  const factionDisplayById = useMemo(() => {
+    const factions = state?.factions ?? [];
+    const shortCounts = new Map<string, number>();
+
+    for (const faction of factions) {
+      const shortName = faction.name.split(" ")[0] ?? faction.name;
+      shortCounts.set(shortName, (shortCounts.get(shortName) ?? 0) + 1);
+    }
+
+    return new Map(
+      factions.map((faction) => {
+        const shortName = faction.name.split(" ")[0] ?? faction.name;
+        const label =
+          (shortCounts.get(shortName) ?? 0) > 1 ? faction.name : shortName;
+        return [faction.id, { label, fullName: faction.name }];
+      })
+    );
   }, [state]);
 
   if (!state) {
@@ -251,7 +355,7 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
               {season.name}
             </span>
             <span className="font-mono text-xs tabular-nums text-zinc-500">
-              Tick #{state.world.tick.toLocaleString()}
+              Tick #{formatNumber(state.world.tick)}
             </span>
           </div>
         </div>
@@ -343,7 +447,7 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
               Total Manpower
             </div>
             <div className="mt-1 font-mono text-xl font-semibold tabular-nums text-emerald-400">
-              {metrics.totalManpower.toLocaleString()}
+              {formatNumber(metrics.totalManpower)}
             </div>
           </div>
         </section>
@@ -492,8 +596,14 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
 
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {state.relationships.map((rel) => {
-                const nameA = factionNameById.get(rel.factionAId) ?? `#${rel.factionAId}`;
-                const nameB = factionNameById.get(rel.factionBId) ?? `#${rel.factionBId}`;
+                const displayA = factionDisplayById.get(rel.factionAId) ?? {
+                  label: `#${rel.factionAId}`,
+                  fullName: `#${rel.factionAId}`,
+                };
+                const displayB = factionDisplayById.get(rel.factionBId) ?? {
+                  label: `#${rel.factionBId}`,
+                  fullName: `#${rel.factionBId}`,
+                };
 
                 return (
                   <div
@@ -502,10 +612,13 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                       RELATION_STYLES[rel.state] ?? RELATION_STYLES.NEUTRAL
                     }`}
                   >
-                    <div className="truncate text-zinc-200">
-                      <span>{nameA.split(" ")[0]}</span>
+                    <div
+                      className="truncate text-zinc-200"
+                      title={`${displayA.fullName} ↔ ${displayB.fullName}`}
+                    >
+                      <span>{displayA.label}</span>
                       <span className="mx-1.5 text-zinc-500">↔</span>
-                      <span>{nameB.split(" ")[0]}</span>
+                      <span>{displayB.label}</span>
                     </div>
                     <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
                       <span
@@ -547,7 +660,8 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                   <button
                     key={cat}
                     onClick={() => handleCategoryChange(cat)}
-                    className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                    disabled={isBusy}
+                    className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
                       active
                         ? "border-indigo-400/60 bg-indigo-500/20 text-indigo-200"
                         : "border-zinc-800 bg-zinc-950/60 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
