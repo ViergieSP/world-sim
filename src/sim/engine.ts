@@ -15,12 +15,12 @@ import {
 const LATEST_LOGS_LIMIT = 50;
 const TRANSACTION_TIMEOUT_MS = 30_000;
 
-// Serialize SQLite write transactions to prevent SQLITE_BUSY on concurrent requests.
+// Serialize SQLite transactions in-process to prevent SQLITE_BUSY and torn reads.
 const globalForMutex = globalThis as unknown as {
   simWriteQueue: Promise<unknown> | undefined;
 };
 
-function withWriteLock<T>(task: () => Promise<T>): Promise<T> {
+function withDbLock<T>(task: () => Promise<T>): Promise<T> {
   const previous = globalForMutex.simWriteQueue ?? Promise.resolve();
   const next = previous.catch(() => undefined).then(task);
   globalForMutex.simWriteQueue = next.catch(() => undefined);
@@ -33,10 +33,10 @@ async function loadSnapshot(tx: Prisma.TransactionClient): Promise<WorldSnapshot
     throw new Error("World has not been initialized. Run the seed script or Reset World.");
   }
 
-  const [factions, relationships] = await Promise.all([
-    tx.faction.findMany({ orderBy: { id: "asc" } }),
-    tx.relationship.findMany({ orderBy: [{ factionAId: "asc" }, { factionBId: "asc" }] }),
-  ]);
+  const factions = await tx.faction.findMany({ orderBy: { id: "asc" } });
+  const relationships = await tx.relationship.findMany({
+    orderBy: [{ factionAId: "asc" }, { factionBId: "asc" }],
+  });
 
   return {
     world: {
@@ -177,7 +177,7 @@ export async function advanceTicks(
     throw new RangeError("steps must be an integer between 1 and 1200.");
   }
 
-  return withWriteLock(async () => {
+  return withDbLock(async () => {
     const result = await prisma.$transaction(
       (tx) => persistTicksTransaction(tx, validSteps),
       { timeout: TRANSACTION_TIMEOUT_MS }
@@ -192,15 +192,22 @@ export async function advanceTicks(
 
 /** Reads the current world snapshot and latest 50 event logs (optionally filtered). */
 export async function getWorldState(category?: EventCategory): Promise<SimStateResponse> {
-  const snapshot = await loadSnapshot(prisma);
-  const eventLogs = await queryLatestLogs(prisma, category);
+  return withDbLock(() =>
+    prisma.$transaction(
+      async (tx) => {
+        const snapshot = await loadSnapshot(tx);
+        const eventLogs = await queryLatestLogs(tx, category);
 
-  return {
-    world: snapshot.world,
-    factions: snapshot.factions,
-    relationships: snapshot.relationships,
-    eventLogs,
-  };
+        return {
+          world: snapshot.world,
+          factions: snapshot.factions,
+          relationships: snapshot.relationships,
+          eventLogs,
+        };
+      },
+      { timeout: TRANSACTION_TIMEOUT_MS }
+    )
+  );
 }
 
 /** Atomically wipes and regenerates the entire world from a new or provided seed. */
@@ -208,7 +215,7 @@ export async function resetWorld(seed?: string): Promise<SimStateResponse> {
   const chosenSeed = seed?.trim() || generateSeed();
   const data = generateWorldData(chosenSeed, 5);
 
-  return withWriteLock(async () => {
+  return withDbLock(async () => {
     return prisma.$transaction(
       async (tx) => {
         await tx.eventLog.deleteMany();

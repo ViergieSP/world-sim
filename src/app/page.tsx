@@ -1,8 +1,13 @@
+import { Suspense } from "react";
+import { connection } from "next/server";
 import { Dashboard } from "@/components/Dashboard";
 import { getWorldState } from "@/sim/engine";
 import { SimStateResponse } from "@/sim/types";
 
-export default async function HomePage() {
+async function WorldDashboard() {
+
+  await connection();
+
   let initialState: SimStateResponse | null = null;
   let initialError: string | null = null;
 
@@ -14,4 +19,20 @@ export default async function HomePage() {
   }
 
   return <Dashboard initialState={initialState} initialError={initialError} />;
+}
+
+export default function HomePage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="mx-auto flex min-h-screen max-w-2xl flex-col items-center justify-center p-6 text-center">
+          <div className="w-full rounded-xl border border-zinc-800 bg-zinc-900/70 p-8 shadow-2xl">
+            <p className="text-sm text-zinc-400">Loading world state...</p>
+          </div>
+        </main>
+      }
+    >
+      <WorldDashboard />
+    </Suspense>
+  );
 }
