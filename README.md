@@ -1,36 +1,134 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Aether — World Simulator
+
+A deterministic, headless faction world simulator and observer console built with Next.js (App Router), React, TypeScript, Tailwind CSS, Prisma 7, and SQLite.
+
+Worlds evolve month by month through pure simulation rules (economy, diplomacy, conflict, and collapse), persisted atomically in SQLite and observed through a live dashboard and JSON API.
+
+## Tech Stack
+
+- **Framework:** Next.js `16.5.3` (App Router, Turbopack, `cacheComponents: true`)
+- **UI:** React `19.3.1`, Tailwind CSS `4.3.3`
+- **Database:** SQLite via `better-sqlite3` and `@prisma/adapter-better-sqlite3`
+- **ORM:** Prisma `7.10.1` (`prisma-client` generator → `src/generated/prisma`)
+- **Tooling:** TypeScript `5`, `tsx`, `dotenv`, ESLint `10`
 
 ## Getting Started
 
-First, run the development server:
+### 1. Install dependencies
+
+```bash
+npm install
+```
+
+`postinstall` automatically runs `prisma generate` to emit the Prisma client into `src/generated/prisma`.
+
+### 2. Configure the database (optional)
+
+By default, both `prisma.config.ts` and `src/lib/prisma.ts` fall back to:
+
+```env
+DATABASE_URL="file:./dev.db"
+```
+
+To use a different SQLite file path, create a `.env` file (gitignored) with your own `DATABASE_URL`.
+
+### 3. Push the schema and seed the world
+
+```bash
+npx prisma db push
+npx prisma db seed
+```
+
+`dev.db` and its SQLite sidecar files (`-journal`, `-shm`, `-wal`) are gitignored, so fresh clones start clean after pushing and seeding.
+
+You can also invoke the seed script directly or pass flags:
+
+```bash
+# Overwrite an existing world with the default seed ("aether-chronicle-01")
+npx prisma db seed -- --force
+
+# Overwrite with a custom seed
+npx tsx prisma/seed.ts --force --seed=my-world-01
+```
+
+### 4. Run the app
 
 ```bash
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Open [http://localhost:3000](http://localhost:3000).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Scripts
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Start the Next.js development server |
+| `npm run build` | Build for production |
+| `npm run start` | Start the production server |
+| `npm run lint` | Run ESLint (ignores `src/generated/prisma/**`) |
 
-## Learn More
+## API Reference
 
-To learn more about Next.js, take a look at the following resources:
+### `GET /api/sim/state`
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Returns the current `world`, `factions`, `relationships`, and the latest 50 `eventLogs`.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- Optional query parameter: `?category=ALL|ECONOMY|DIPLOMACY|WAR|COLLAPSE`
+- Responses: `200 OK`, `400 Bad Request` (invalid category), `404 Not Found` (world not initialized)
 
-## Deploy on Vercel
+### `POST /api/sim/tick`
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Advances the simulation atomically inside a single Prisma transaction.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Optional JSON body: `{ "steps": 1 }` (integer between `1` and `1200`; defaults to `1` when omitted or `{}`)
+- Returns the updated state plus `ticksProcessed` and `eventsGenerated`
+- Responses: `200 OK`, `400 Bad Request` (invalid JSON, non-object body, non-integer/out-of-range `steps`), `404 Not Found` (world not initialized)
+
+### `POST /api/sim/reset`
+
+Wipes and regenerates the world with 5 factions and pairwise bilateral relationships.
+
+- Optional JSON body: `{ "seed": "custom-seed" }` (must be a string; trimmed and capped at 64 chars; generates a random seed if omitted or blank)
+- Responses: `200 OK`, `400 Bad Request` (invalid JSON, non-object body, non-string `seed`)
+
+## Simulation Overview
+
+Simulation logic lives in pure functions under `src/sim/` driven by a deterministic Mulberry32 PRNG keyed to `${world.seed}:${world.tick}`:
+
+- **Economy (`runEconomyPhase`):** Seasonal food multipliers (Winter/Spring/Summer/Autumn), droughts and bumper harvests, storage spoilage, starvation losses and collapse, population growth, tax income, military upkeep (higher during war), trade windfalls, and bankruptcy desertions.
+- **Diplomacy (`runDiplomacyPhase`):** Aggression-weighted opinion drift, starvation envy, mean reversion at extremes, border friction, merchant accords, formal alliances (with friction, envy, occasional disputes, and dissolution below `25` opinion), war declarations, and truces.
+- **Conflict (`runConflictPhase`):** Morale penalties when starving or broke, randomized combat power, spoils looting, collapse below the manpower threshold (`35`), pyrrhic collapses, and mutual annihilation.
+
+Database reads and writes in `src/sim/engine.ts` run inside Prisma transactions and are serialized in-process with `withDbLock` to avoid `SQLITE_BUSY` errors and torn reads.
+
+## Project Structure
+
+```text
+prisma/
+  schema.prisma        # World, Faction, Relationship, and EventLog models
+  seed.ts              # CLI seed script (supports --force and --seed=<value>)
+prisma.config.ts       # Prisma 7 CLI config (schema, seed, DATABASE_URL fallback)
+src/
+  app/
+    api/sim/
+      reset/route.ts   # POST /api/sim/reset
+      state/route.ts   # GET  /api/sim/state
+      tick/route.ts    # POST /api/sim/tick
+    page.tsx           # Dynamic SSR entry (<Suspense> + connection())
+  components/
+    Dashboard.tsx      # Interactive observer console and Chronicle Feed
+  lib/
+    prisma.ts          # Singleton PrismaClient with better-sqlite3 adapter
+  sim/
+    engine.ts          # Transactional persistence and in-process DB lock
+    generator.ts       # Procedural faction and relationship generator
+    prng.ts            # FNV-1a hashing, Mulberry32 PRNG, seed generator
+    rules.ts           # Pure tick simulation (economy, diplomacy, conflict)
+    types.ts           # Shared DTOs, constants, season profiles, type guards
+```
+
+## Notes
+
+- `src/app/page.tsx` uses `<Suspense>` and `await connection()` before querying SQLite so production builds with `cacheComponents: true` render fresh world state on every request instead of serving a prerendered snapshot.
+- In production, run `npm run build && npm run start` after `npx prisma db push && npx prisma db seed`.
