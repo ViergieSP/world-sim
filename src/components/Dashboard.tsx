@@ -135,6 +135,7 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
   const [confirmReset, setConfirmReset] = useState(false);
   const filterAbortRef = useRef<AbortController | null>(null);
   const filterReqIdRef = useRef(0);
+  const mutationInFlightRef = useRef(false);
 
   const cancelPendingFilterFetch = useCallback(() => {
     filterAbortRef.current?.abort();
@@ -179,12 +180,14 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
   }, []);
 
   const handleAdvance = async (steps: number, label: string) => {
-    cancelPendingFilterFetch();
+    if (mutationInFlightRef.current) return;
+    mutationInFlightRef.current = true;
     setBusyAction(label);
     setError(null);
     setConfirmReset(false);
 
     try {
+      cancelPendingFilterFetch();
       const res = await fetch("/api/sim/tick", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -216,22 +219,25 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to advance simulation.");
     } finally {
+      mutationInFlightRef.current = false;
       setBusyAction(null);
     }
   };
 
   const handleReset = async () => {
+    if (mutationInFlightRef.current) return;
     if (state && !confirmReset) {
       setConfirmReset(true);
       return;
     }
 
-    cancelPendingFilterFetch();
+    mutationInFlightRef.current = true;
     setBusyAction("reset");
     setError(null);
     setConfirmReset(false);
 
     try {
+      cancelPendingFilterFetch();
       const res = await fetch("/api/sim/reset", { method: "POST" });
       const data = await readJsonResponse<SimStateResponse>(res);
       setCategoryFilter("ALL");
@@ -239,12 +245,13 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reset world.");
     } finally {
+      mutationInFlightRef.current = false;
       setBusyAction(null);
     }
   };
 
   const handleCategoryChange = async (next: CategoryFilter) => {
-    if (busyAction !== null) return;
+    if (mutationInFlightRef.current) return;
     setError(null);
     try {
       const applied = await fetchFilteredState(next);
