@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EVENT_CATEGORIES,
   EventCategory,
+  getFoodSpoilageThreshold,
   getSeasonForMonth,
   SimStateResponse,
 } from "@/sim/types";
@@ -46,6 +47,16 @@ const NUMBER_FORMAT = new Intl.NumberFormat("en-US");
 
 function formatNumber(value: number): string {
   return NUMBER_FORMAT.format(value);
+}
+
+function formatCompactNumber(value: number): string {
+  if (value >= 999_950) {
+    return `${(value / 1_000_000).toFixed(2)}M`;
+  }
+  if (value >= 10_000) {
+    return `${(value / 1_000).toFixed(1)}k`;
+  }
+  return formatNumber(value);
 }
 
 function isAbortError(error: unknown): boolean {
@@ -98,23 +109,25 @@ function ResourceBar({
   colorClass,
   label,
   warning,
+  title,
 }: {
   value: number;
   max: number;
   colorClass: string;
   label: string;
   warning?: boolean;
+  title?: string;
 }) {
   const pct = Math.min(100, Math.round((value / Math.max(1, max)) * 100));
 
   return (
-    <div className="min-w-[116px]">
-      <div className="mb-1 flex items-center justify-between text-xs">
+    <div className="min-w-[104px]" title={title ?? formatNumber(value)}>
+      <div className="mb-1 flex items-center justify-between gap-2 text-xs">
         <span className={warning ? "font-medium text-rose-400" : "text-zinc-400"}>
           {label}
         </span>
         <span className={`font-mono tabular-nums ${warning ? "text-rose-300" : "text-zinc-200"}`}>
-          {formatNumber(value)}
+          {formatCompactNumber(value)}
         </span>
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
@@ -497,6 +510,7 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                     const isAtWar =
                       !isFallen && (metrics?.warFactionIds.has(faction.id) ?? false);
                     const aggPct = Math.round(faction.aggression * 100);
+                    const storageCap = getFoodSpoilageThreshold(faction.granaryLevel);
 
                     return (
                       <tr
@@ -517,6 +531,28 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                               {faction.name}
                             </span>
                           </div>
+
+                          {(faction.irrigationLevel > 0 || faction.granaryLevel > 0) && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {faction.irrigationLevel > 0 && (
+                                <span
+                                  title="Irrigation level"
+                                  className="rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300"
+                                >
+                                  Irr L{faction.irrigationLevel}
+                                </span>
+                              )}
+                              {faction.granaryLevel > 0 && (
+                                <span
+                                  title={`Granary level (storage cap ${formatNumber(storageCap)})`}
+                                  className="rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
+                                >
+                                  Grn L{faction.granaryLevel}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
                           {isStarving && (
                             <span className="mt-0.5 inline-block text-[10px] font-medium uppercase tracking-wider text-rose-400">
                               Starving
@@ -582,6 +618,11 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                             }
                             label="Food"
                             warning={isStarving}
+                            title={
+                              isFallen
+                                ? "0 food"
+                                : `${formatNumber(faction.food)} food (granary cap ${formatNumber(storageCap)})`
+                            }
                           />
                         </td>
                       </tr>

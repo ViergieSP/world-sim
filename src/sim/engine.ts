@@ -54,6 +54,8 @@ async function loadSnapshot(tx: Prisma.TransactionClient): Promise<WorldSnapshot
       food: f.food,
       aggression: f.aggression,
       status: toFactionStatus(f.status),
+      irrigationLevel: f.irrigationLevel,
+      granaryLevel: f.granaryLevel,
     })),
     relationships: relationships.map((r) => ({
       id: r.id,
@@ -110,7 +112,9 @@ async function persistTicksTransaction(
       prev.gold !== faction.gold ||
       prev.manpower !== faction.manpower ||
       prev.food !== faction.food ||
-      prev.status !== faction.status
+      prev.status !== faction.status ||
+      prev.irrigationLevel !== faction.irrigationLevel ||
+      prev.granaryLevel !== faction.granaryLevel
     ) {
       await tx.faction.update({
         where: { id: faction.id },
@@ -119,6 +123,8 @@ async function persistTicksTransaction(
           manpower: faction.manpower,
           food: faction.food,
           status: faction.status,
+          irrigationLevel: faction.irrigationLevel,
+          granaryLevel: faction.granaryLevel,
         },
       });
     }
@@ -277,6 +283,8 @@ export async function resetWorld(seed?: string): Promise<SimStateResponse> {
             food: f.food,
             aggression: f.aggression,
             status: toFactionStatus(f.status),
+            irrigationLevel: f.irrigationLevel,
+            granaryLevel: f.granaryLevel,
           })),
           relationships: createdRelationships.map((r) => ({
             id: r.id,
