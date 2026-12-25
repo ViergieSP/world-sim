@@ -89,7 +89,8 @@ async function queryLatestLogs(
 
 async function persistTicksTransaction(
   tx: Prisma.TransactionClient,
-  steps: number
+  steps: number,
+  category?: EventCategory
 ): Promise<{ state: SimStateResponse; eventsGenerated: number }> {
   const initialSnapshot = await loadSnapshot(tx);
   const { snapshot, events } = simulateTicks(initialSnapshot, steps);
@@ -155,7 +156,7 @@ async function persistTicksTransaction(
     });
   }
 
-  const eventLogs = await queryLatestLogs(tx);
+  const eventLogs = await queryLatestLogs(tx, category);
 
   return {
     state: {
@@ -169,14 +170,15 @@ async function persistTicksTransaction(
 }
 
 /** Atomically advances the world by exactly 1 month inside a Prisma transaction. */
-export async function advanceTick(): Promise<SimStateResponse> {
-  const result = await advanceTicks(1);
+export async function advanceTick(category?: EventCategory): Promise<SimStateResponse> {
+  const result = await advanceTicks(1, category);
   return result.state;
 }
 
 /** Atomically advances the world by N months inside a single Prisma transaction. */
 export async function advanceTicks(
-  steps = 1
+  steps = 1,
+  category?: EventCategory
 ): Promise<{ state: SimStateResponse; ticksProcessed: number; eventsGenerated: number }> {
   if (!Number.isInteger(steps) || steps < 1 || steps > 1200) {
     throw new RangeError("steps must be an integer between 1 and 1200.");
@@ -184,7 +186,7 @@ export async function advanceTicks(
 
   return withDbLock(async () => {
     const result = await prisma.$transaction(
-      (tx) => persistTicksTransaction(tx, steps),
+      (tx) => persistTicksTransaction(tx, steps, category),
       { timeout: TRANSACTION_TIMEOUT_MS }
     );
 

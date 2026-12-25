@@ -61,12 +61,12 @@ Open [http://localhost:3000](http://localhost:3000).
 
 ## Scripts
 
-| Command | Description |
-| --- | --- |
-| `npm run dev` | Start the Next.js development server |
-| `npm run build` | Build for production |
-| `npm run start` | Start the production server |
-| `npm run lint` | Run ESLint (ignores `src/generated/prisma/**`) |
+| Command         | Description                                    |
+| --------------- | ---------------------------------------------- |
+| `npm run dev`   | Start the Next.js development server           |
+| `npm run build` | Build for production                           |
+| `npm run start` | Start the production server                    |
+| `npm run lint`  | Run ESLint (ignores `src/generated/prisma/**`) |
 
 ## API Reference
 
@@ -81,9 +81,9 @@ Returns the current `world`, `factions`, `relationships`, and the latest 50 `eve
 
 Advances the simulation atomically inside a single Prisma transaction.
 
-- Optional JSON body: `{ "steps": 1 }` (integer between `1` and `1200`; defaults to `1` when omitted or `{}`)
+- Optional JSON body: `{ "steps": 1, "category": "ALL" }` (`steps`: integer between `1` and `1200`, defaults to `1`; `category`: optional `"ALL" | "ECONOMY" | "DIPLOMACY" | "WAR" | "COLLAPSE"`, defaults to `"ALL"`)
 - Returns the updated state plus `ticksProcessed` and `eventsGenerated`
-- Responses: `200 OK`, `400 Bad Request` (invalid JSON, non-object body, non-integer/out-of-range `steps`), `404 Not Found` (world not initialized)
+- Responses: `200 OK`, `400 Bad Request` (invalid JSON, non-object body, invalid `steps` or `category`), `404 Not Found` (world not initialized)
 
 ### `POST /api/sim/reset`
 

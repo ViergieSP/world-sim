@@ -204,31 +204,17 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
       const res = await fetch("/api/sim/tick", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ steps }),
+        body: JSON.stringify(
+          categoryFilter === "ALL" ? { steps } : { steps, category: categoryFilter }
+        ),
       });
       const data = await readJsonResponse<SimStateResponse>(res);
-      const nextUnfilteredState: SimStateResponse = {
+      setState({
         world: data.world,
         factions: data.factions,
         relationships: data.relationships,
         eventLogs: data.eventLogs,
-      };
-
-      if (categoryFilter === "ALL") {
-        setState(nextUnfilteredState);
-      } else {
-        try {
-          await fetchFilteredState(categoryFilter);
-        } catch (refreshErr) {
-          setState(nextUnfilteredState);
-          setCategoryFilter("ALL");
-          setError(
-            `Simulation advanced, but failed to refresh ${categoryFilter} events: ${
-              refreshErr instanceof Error ? refreshErr.message : "Unknown error."
-            } Showing ALL latest events.`
-          );
-        }
-      }
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to advance simulation.");
     } finally {
