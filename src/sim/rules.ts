@@ -255,27 +255,30 @@ function runEconomyPhase(
     const expectedPeaceSurplus =
       expectedTaxIncome - expectedMilitaryUpkeep - infraUpkeep;
 
-    const upkeepReserve = faction.food === 0 ? upkeep * 3 : upkeep * 6;
+    const standardUpkeepReserve = upkeep * 6;
+    const irrigationUpkeepReserve =
+      faction.food === 0 ? upkeep * 3 : standardUpkeepReserve;
     const irrigationCost = getIrrigationUpgradeCost(faction.irrigationLevel);
     const granaryCost = getGranaryUpgradeCost(faction.granaryLevel);
 
+    const acuteDeficit =
++      faction.food < foodConsumed * 2 || expectedMonthlyProd < foodConsumed * 1.05;
     const wantsIrrigation =
       faction.food < foodConsumed * 2.5 || expectedMonthlyProd < foodConsumed * 1.15;
     const significantSpoilage =
       spoilage > Math.max(5, Math.floor(foodConsumed * 0.02));
     const wantsGranary =
       significantSpoilage ||
-      faction.food >= spoilageThreshold * 0.85 ||
-      spoilageThreshold < foodConsumed * 4;
+      (!acuteDeficit &&
+        (faction.food >= spoilageThreshold * 0.85 ||
+          spoilageThreshold < foodConsumed * 4));
 
     const canAffordIrrigation =
-      faction.gold >= irrigationCost + upkeepReserve &&
+      faction.gold >= irrigationCost + irrigationUpkeepReserve &&
       (expectedPeaceSurplus >= IRRIGATION_UPKEEP_PER_LEVEL + 5 || faction.food === 0);
     const canAffordGranary =
-      faction.gold >= granaryCost + upkeepReserve &&
+      faction.gold >= granaryCost + standardUpkeepReserve &&
       expectedPeaceSurplus >= GRANARY_UPKEEP_PER_LEVEL + 5;
-    const acuteDeficit =
-      faction.food < foodConsumed * 2 || expectedMonthlyProd < foodConsumed * 1.05;
 
     let upgrade: "IRRIGATION" | "GRANARY" | null = null;
     if (wantsIrrigation && canAffordIrrigation && wantsGranary && canAffordGranary) {
