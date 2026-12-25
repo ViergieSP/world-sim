@@ -41,6 +41,13 @@ npx prisma db seed
 
 `dev.db` and its SQLite sidecar files (`-journal`, `-shm`, `-wal`) are gitignored, so fresh clones start clean after pushing and seeding.
 
+After pulling schema changes onto an existing local database, re-run:
+
+```bash
+npx prisma db push
+npx prisma generate
+```
+
 You can also invoke the seed script directly or pass flags:
 
 ```bash
@@ -96,7 +103,7 @@ Wipes and regenerates the world with 5 factions and pairwise bilateral relations
 
 Simulation logic lives in pure functions under `src/sim/` driven by a deterministic Mulberry32 PRNG keyed to `${world.seed}:${world.tick}`:
 
-- **Economy (`runEconomyPhase`):** Seasonal food multipliers (Winter/Spring/Summer/Autumn), droughts and bumper harvests, storage spoilage, starvation losses and collapse, population growth, tax income, military upkeep (higher during war), trade windfalls, and bankruptcy desertions.
+- **Economy (`runEconomyPhase`):** Seasonal food multipliers (Winter/Spring/Summer/Autumn), droughts and bumper harvests, granary-scaled storage spoilage, starvation losses and collapse, sustainable population growth (gated on reserves and annualized net output), tax income, military and infrastructure upkeep (higher military upkeep during war), trade windfalls, bankruptcy desertions and infrastructure disrepair, and autonomous irrigation/granary investments with uncapped diminishing returns.
 - **Diplomacy (`runDiplomacyPhase`):** Aggression-weighted opinion drift, starvation envy, mean reversion at extremes, border friction, merchant accords, formal alliances (with friction, envy, occasional disputes, and dissolution below `25` opinion), war declarations, and truces.
 - **Conflict (`runConflictPhase`):** Morale penalties when starving or broke, randomized combat power, spoils looting, collapse below the manpower threshold (`35`), pyrrhic collapses, and mutual annihilation.
 
