@@ -510,7 +510,7 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                     const isAtWar =
                       !isFallen && (metrics?.warFactionIds.has(faction.id) ?? false);
                     const aggPct = Math.round(faction.aggression * 100);
-                    const storageCap = getFoodSpoilageThreshold(faction.granaryLevel);
+                    const spoilageThreshold = getFoodSpoilageThreshold(faction.granaryLevel);
 
                     return (
                       <tr
@@ -544,7 +544,7 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                               )}
                               {faction.granaryLevel > 0 && (
                                 <span
-                                  title={`Granary level (storage cap ${formatNumber(storageCap)})`}
+                                  title={`Granary level (spoilage threshold ${formatNumber(spoilageThreshold)})`}
                                   className="rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
                                 >
                                   Grn L{faction.granaryLevel}
@@ -621,7 +621,7 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                             title={
                               isFallen
                                 ? "0 food"
-                                : `${formatNumber(faction.food)} food (granary cap ${formatNumber(storageCap)})`
+                                : `${formatNumber(faction.food)} food (spoilage threshold ${formatNumber(spoilageThreshold)})`
                             }
                           />
                         </td>

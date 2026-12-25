@@ -320,12 +320,12 @@ function runEconomyPhase(
     } else if (upgrade === "GRANARY") {
       faction.gold -= granaryCost;
       faction.granaryLevel += 1;
-      const nextCap = getFoodSpoilageThreshold(faction.granaryLevel);
+      const nextThreshold = getFoodSpoilageThreshold(faction.granaryLevel);
       events.push({
         year: world.year,
         month: world.month,
         category: "ECONOMY",
-        summary: `${faction.name} invested ${granaryCost} gold to reinforce granaries (Lv ${faction.granaryLevel}, cap ${nextCap}).`,
+        summary: `${faction.name} invested ${granaryCost} gold to reinforce granaries (Lv ${faction.granaryLevel}, spoilage threshold ${nextThreshold}).`,
       });
     }
   }
