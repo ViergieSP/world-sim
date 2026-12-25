@@ -49,6 +49,7 @@ export function simulateTick(input: WorldSnapshot): TickResult {
   const collapseFaction = (faction: FactionDTO): void => {
     faction.status = "FALLEN";
     faction.gold = 0;
+    faction.manpower = 0;
     faction.food = 0;
     faction.irrigationLevel = 0;
     faction.granaryLevel = 0;
