@@ -96,15 +96,6 @@ function runEconomyPhase(
 ): void {
   const season = getSeasonForMonth(world.month);
 
-  // Identify factions currently mobilized for war so logistics upkeep applies.
-  const atWarIds = new Set<number>();
-  for (const rel of relationships) {
-    if (rel.state === "WAR") {
-      atWarIds.add(rel.factionAId);
-      atWarIds.add(rel.factionBId);
-    }
-  }
-
   for (const faction of factions) {
     if (faction.status !== "ACTIVE") {
       continue;
@@ -200,7 +191,12 @@ function runEconomyPhase(
     }
 
     const taxIncome = Math.round(28 + faction.manpower * 0.052 * rng.range(0.85, 1.18)) + windfall;
-    const militaryUpkeepRate = atWarIds.has(faction.id) ? 0.068 : 0.034;
+    const isAtWar = relationships.some(
+      (rel) =>
+        rel.state === "WAR" &&
+        (rel.factionAId === faction.id || rel.factionBId === faction.id)
+    );
+    const militaryUpkeepRate = isAtWar ? 0.068 : 0.034;
     const militaryUpkeep = Math.ceil(faction.manpower * militaryUpkeepRate);
     const infraUpkeep =
       faction.irrigationLevel * IRRIGATION_UPKEEP_PER_LEVEL +
