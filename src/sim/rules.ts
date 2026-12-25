@@ -250,12 +250,18 @@ function runEconomyPhase(
     }
 
     // Autonomous investment: diminishing returns + fiscal sustainability replace any hard cap.
+    const currentFoodConsumed = Math.ceil(
+      faction.manpower * FOOD_CONSUMPTION_PER_MANPOWER
+    );
+    const currentExpectedMonthlyProd =
+      (baseFood + faction.manpower * perManpower) * ANNUAL_SEASON_MULTIPLIER;
     const expectedTaxIncome = 28 + faction.manpower * 0.052 * 1.015 + 3.45;
     const expectedMilitaryUpkeep = Math.ceil(faction.manpower * 0.034);
     const expectedPeaceSurplus =
       expectedTaxIncome - expectedMilitaryUpkeep - infraUpkeep;
 
-    const hasStructuralDeficit = expectedMonthlyProd < foodConsumed * 1.15;
+    const hasStructuralDeficit =
+      currentExpectedMonthlyProd < currentFoodConsumed * 1.15;
     const emergencyIrrigation = faction.food === 0 && hasStructuralDeficit;
       const standardUpkeepReserve = upkeep * 6;
     const irrigationUpkeepReserve = emergencyIrrigation
@@ -265,15 +271,17 @@ function runEconomyPhase(
     const granaryCost = getGranaryUpgradeCost(faction.granaryLevel);
 
     const acuteDeficit =
-      faction.food < foodConsumed * 2 || expectedMonthlyProd < foodConsumed * 1.05;
-    const wantsIrrigation = faction.food < foodConsumed * 2.5 || hasStructuralDeficit;
+      faction.food < currentFoodConsumed * 2 ||
+      currentExpectedMonthlyProd < currentFoodConsumed * 1.05;
+    const wantsIrrigation =
+      faction.food < currentFoodConsumed * 2.5 || hasStructuralDeficit;
     const significantSpoilage =
-      spoilage > Math.max(5, Math.floor(foodConsumed * 0.02));
+      spoilage > Math.max(5, Math.floor(currentFoodConsumed * 0.02));
     const wantsGranary =
       significantSpoilage ||
       (!acuteDeficit &&
         (faction.food >= spoilageThreshold * 0.85 ||
-          spoilageThreshold < foodConsumed * 4));
+          spoilageThreshold < currentFoodConsumed * 4));
     
     const minIrrigationSurplus = emergencyIrrigation
       ? IRRIGATION_UPKEEP_PER_LEVEL
