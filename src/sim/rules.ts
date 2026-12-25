@@ -255,7 +255,8 @@ function runEconomyPhase(
     );
     const currentExpectedMonthlyProd =
       (baseFood + faction.manpower * perManpower) * ANNUAL_SEASON_MULTIPLIER;
-    const expectedTaxIncome = 28 + faction.manpower * 0.052 * 1.015 + 3.45;
+    // Exclude rare trade windfalls (3%/mo) so permanent upkeep relies on recurring taxes.
+    const expectedTaxIncome = 28 + faction.manpower * 0.052 * 1.015;
     const expectedMilitaryUpkeep = Math.ceil(faction.manpower * 0.034);
     const expectedPeaceSurplus =
       expectedTaxIncome - expectedMilitaryUpkeep - infraUpkeep;
