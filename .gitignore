@@ -47,3 +47,9 @@ next-env.d.ts
 /dev.db-journal
 /dev.db-shm
 /dev.db-wal
+
+# local ai tools
+/.agents/
+/.claude/
+/.windsurf/
+/skills-lock.json
