@@ -252,23 +252,34 @@ function runEconomyPhase(
     }
 
     // Autonomous investment: diminishing returns + fiscal sustainability replace any hard cap.
+    const { baseFood: currentBaseFood, perManpower: currentPerManpower } =
+      getFoodProductionParams(faction.irrigationLevel);
+    const currentSpoilageThreshold = getFoodSpoilageThreshold(
+      faction.granaryLevel
+    );
+    const currentInfraUpkeep =
+      faction.irrigationLevel * IRRIGATION_UPKEEP_PER_LEVEL +
+      faction.granaryLevel * GRANARY_UPKEEP_PER_LEVEL;
+    const currentUpkeep =
+      Math.ceil(faction.manpower * militaryUpkeepRate) + currentInfraUpkeep;
     const currentFoodConsumed = Math.ceil(
       faction.manpower * FOOD_CONSUMPTION_PER_MANPOWER
     );
     const currentExpectedMonthlyProd =
-      (baseFood + faction.manpower * perManpower) * ANNUAL_SEASON_MULTIPLIER;
+      (currentBaseFood + faction.manpower * currentPerManpower) *
+      ANNUAL_SEASON_MULTIPLIER;
     // Exclude rare trade windfalls (3%/mo) so permanent upkeep relies on recurring taxes.
     const expectedTaxIncome = 28 + faction.manpower * 0.052 * 1.015;
     const expectedMilitaryUpkeep = Math.ceil(faction.manpower * 0.034);
     const expectedPeaceSurplus =
-      expectedTaxIncome - expectedMilitaryUpkeep - infraUpkeep;
+      expectedTaxIncome - expectedMilitaryUpkeep - currentInfraUpkeep;
 
     const hasStructuralDeficit =
       currentExpectedMonthlyProd < currentFoodConsumed * 1.15;
     const emergencyIrrigation = faction.food === 0 && hasStructuralDeficit;
-      const standardUpkeepReserve = upkeep * 6;
+    const standardUpkeepReserve = currentUpkeep * 6;
     const irrigationUpkeepReserve = emergencyIrrigation
-      ? upkeep * 3
+      ? currentUpkeep * 3
       : standardUpkeepReserve;
     const irrigationCost = getIrrigationUpgradeCost(faction.irrigationLevel);
     const granaryCost = getGranaryUpgradeCost(faction.granaryLevel);
@@ -283,8 +294,8 @@ function runEconomyPhase(
     const wantsGranary =
       significantSpoilage ||
       (!acuteDeficit &&
-        (faction.food >= spoilageThreshold * 0.85 ||
-          spoilageThreshold < currentFoodConsumed * 4));
+        (faction.food >= currentSpoilageThreshold * 0.85 ||
+          currentSpoilageThreshold < currentFoodConsumed * 4));
     
     const minIrrigationSurplus = emergencyIrrigation
       ? IRRIGATION_UPKEEP_PER_LEVEL
