@@ -96,6 +96,15 @@ function runEconomyPhase(
   collapseFaction: (faction: FactionDTO) => void
 ): void {
   const season = getSeasonForMonth(world.month);
+  // Snapshot start-of-tick wars so famine collapses earlier in the loop
+  // cannot switch a later opponent to peacetime upkeep in the same month.
+  const factionsAtWar = new Set<number>();
+  for (const rel of relationships) {
+    if (rel.state === "WAR") {
+      factionsAtWar.add(rel.factionAId);
+      factionsAtWar.add(rel.factionBId);
+    }
+  }
 
   for (const faction of factions) {
     if (faction.status !== "ACTIVE") {
@@ -192,11 +201,7 @@ function runEconomyPhase(
     }
 
     const taxIncome = Math.round(28 + faction.manpower * 0.052 * rng.range(0.85, 1.18)) + windfall;
-    const isAtWar = relationships.some(
-      (rel) =>
-        rel.state === "WAR" &&
-        (rel.factionAId === faction.id || rel.factionBId === faction.id)
-    );
+    const isAtWar = factionsAtWar.has(faction.id);
     const militaryUpkeepRate = isAtWar ? 0.068 : 0.034;
     const militaryUpkeep = Math.ceil(faction.manpower * militaryUpkeepRate);
     const infraUpkeep =
