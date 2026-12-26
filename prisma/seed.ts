@@ -14,7 +14,9 @@ async function main() {
   }
 
   const seedArg = process.argv.find((arg) => arg.startsWith("--seed="));
-  const seed = seedArg ? seedArg.slice("--seed=".length) : "aether-chronicle-01";
+  const seed = seedArg
+    ? seedArg.slice("--seed=".length).trim().slice(0, 64)
+    : "aether-chronicle-01";
 
   const snapshot = await resetWorld(seed);
 
