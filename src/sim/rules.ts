@@ -1,8 +1,17 @@
 import { createRng, SeededRng } from "./prng";
 import {
+  ANNUAL_SEASON_MULTIPLIER,
   clamp,
   FactionDTO,
+  FOOD_CONSUMPTION_PER_MANPOWER,
+  getFoodProductionParams,
+  getFoodSpoilageRate,
+  getFoodSpoilageThreshold,
+  getGranaryUpgradeCost,
+  getIrrigationUpgradeCost,
   getSeasonForMonth,
+  GRANARY_UPKEEP_PER_LEVEL,
+  IRRIGATION_UPKEEP_PER_LEVEL,
   NewEventLogInput,
   RelationshipDTO,
   TickResult,
@@ -11,9 +20,6 @@ import {
 } from "./types";
 
 const MAX_SOFT_MANPOWER = 3500;
-const FOOD_CONSUMPTION_PER_MANPOWER = 0.12;
-const FOOD_SPOILAGE_THRESHOLD = 600;
-const FOOD_SPOILAGE_RATE = 0.035;
 const COLLAPSE_MANPOWER_THRESHOLD = 35;
 
 /** Advances world calendar by exactly 1 month. Pure function. */
@@ -40,17 +46,24 @@ export function simulateTick(input: WorldSnapshot): TickResult {
   const rng = createRng(`${world.seed}:${world.tick}`);
   const factionById = new Map<number, FactionDTO>(factions.map((f) => [f.id, f]));
 
-  const neutralizeFactionRelations = (factionId: number): void => {
+  const collapseFaction = (faction: FactionDTO): void => {
+    faction.status = "FALLEN";
+    faction.gold = 0;
+    faction.manpower = 0;
+    faction.food = 0;
+    faction.irrigationLevel = 0;
+    faction.granaryLevel = 0;
     for (const rel of relationships) {
-      if (rel.factionAId === factionId || rel.factionBId === factionId) {
+      if (rel.factionAId === faction.id || rel.factionBId === faction.id) {
         rel.state = "NEUTRAL";
+        rel.opinion = 0;
       }
     }
   };
 
-  runEconomyPhase(world, factions, relationships, events, rng, neutralizeFactionRelations);
+  runEconomyPhase(world, factions, relationships, events, rng, collapseFaction);
   runDiplomacyPhase(world, factionById, relationships, events, rng);
-  runConflictPhase(world, factionById, relationships, events, rng, neutralizeFactionRelations);
+  runConflictPhase(world, factionById, relationships, events, rng, collapseFaction);
 
   return {
     snapshot: { world, factions, relationships },
@@ -81,16 +94,16 @@ function runEconomyPhase(
   relationships: RelationshipDTO[],
   events: NewEventLogInput[],
   rng: SeededRng,
-  neutralizeFactionRelations: (factionId: number) => void
+  collapseFaction: (faction: FactionDTO) => void
 ): void {
   const season = getSeasonForMonth(world.month);
-
-  // Identify factions currently mobilized for war so logistics upkeep applies.
-  const atWarIds = new Set<number>();
+  // Snapshot start-of-tick wars so famine collapses earlier in the loop
+  // cannot switch a later opponent to peacetime upkeep in the same month.
+  const factionsAtWar = new Set<number>();
   for (const rel of relationships) {
     if (rel.state === "WAR") {
-      atWarIds.add(rel.factionAId);
-      atWarIds.add(rel.factionBId);
+      factionsAtWar.add(rel.factionAId);
+      factionsAtWar.add(rel.factionBId);
     }
   }
 
@@ -120,15 +133,21 @@ function runEconomyPhase(
       });
     }
 
+    const { baseFood, perManpower } = getFoodProductionParams(faction.irrigationLevel);
+    const expectedMonthlyProd =
+      (baseFood + faction.manpower * perManpower) * ANNUAL_SEASON_MULTIPLIER;
+
     // Base agrarian floor prevents spiraling permanently from a bad month.
     const foodProduced = Math.round(
-      (68 + faction.manpower * 0.072) * season.foodMultiplier * weatherMult
+      (baseFood + faction.manpower * perManpower) * season.foodMultiplier * weatherMult
     );
     const foodConsumed = Math.ceil(faction.manpower * FOOD_CONSUMPTION_PER_MANPOWER);
     const preSpoilageFood = faction.food + foodProduced - foodConsumed;
+    const spoilageThreshold = getFoodSpoilageThreshold(faction.granaryLevel);
+    const spoilageRate = getFoodSpoilageRate(faction.granaryLevel);
     const spoilage =
-      preSpoilageFood > FOOD_SPOILAGE_THRESHOLD
-        ? Math.floor((preSpoilageFood - FOOD_SPOILAGE_THRESHOLD) * FOOD_SPOILAGE_RATE)
+      preSpoilageFood > spoilageThreshold
+        ? Math.floor((preSpoilageFood - spoilageThreshold) * spoilageRate)
         : 0;
     const netFood = preSpoilageFood - spoilage;
 
@@ -140,9 +159,7 @@ function runEconomyPhase(
       faction.gold = Math.max(0, faction.gold - Math.round(starvationLoss * 0.35));
 
       if (faction.manpower === 0) {
-        faction.status = "FALLEN";
-        faction.gold = 0;
-        neutralizeFactionRelations(faction.id);
+        collapseFaction(faction);
         events.push({
           year: world.year,
           month: world.month,
@@ -161,15 +178,18 @@ function runEconomyPhase(
     } else {
       faction.food = netFood;
 
-      // Well-fed populations gradually replenish manpower with soft-cap slowing.
-      if (faction.food > foodConsumed * 2.5) {
+      // Grow only when reserves are deep and annualized output covers consumption.
+      if (
+        faction.food > foodConsumed * 3 &&
+        expectedMonthlyProd >= foodConsumed * 1.02
+      ) {
         const growthRate = faction.manpower >= MAX_SOFT_MANPOWER ? 0.002 : 0.015;
         const growth = Math.max(5, Math.round(faction.manpower * growthRate * rng.range(0.7, 1.3)));
         faction.manpower += growth;
       }
     }
 
-    // Gold generation and military upkeep.
+    // Gold generation, military upkeep, and infrastructure maintenance.
     let windfall = 0;
     if (rng.next() < 0.03) {
       windfall = rng.int(65, 165);
@@ -182,8 +202,13 @@ function runEconomyPhase(
     }
 
     const taxIncome = Math.round(28 + faction.manpower * 0.052 * rng.range(0.85, 1.18)) + windfall;
-    const upkeepRate = atWarIds.has(faction.id) ? 0.068 : 0.034;
-    const upkeep = Math.ceil(faction.manpower * upkeepRate);
+    const isAtWar = factionsAtWar.has(faction.id);
+    const militaryUpkeepRate = isAtWar ? 0.068 : 0.034;
+    const militaryUpkeep = Math.ceil(faction.manpower * militaryUpkeepRate);
+    const infraUpkeep =
+      faction.irrigationLevel * IRRIGATION_UPKEEP_PER_LEVEL +
+      faction.granaryLevel * GRANARY_UPKEEP_PER_LEVEL;
+    const upkeep = militaryUpkeep + infraUpkeep;
     const nextGold = faction.gold + taxIncome - upkeep;
 
     if (nextGold < 0) {
@@ -200,8 +225,123 @@ function runEconomyPhase(
           });
         }
       }
+
+      if (
+        (faction.irrigationLevel > 0 || faction.granaryLevel > 0) &&
+        rng.next() < 0.08
+      ) {
+        if (faction.granaryLevel >= faction.irrigationLevel && faction.granaryLevel > 0) {
+          faction.granaryLevel -= 1;
+          events.push({
+            year: world.year,
+            month: world.month,
+            category: "ECONOMY",
+            summary: `With an empty treasury, ${faction.name}'s granaries fell into disrepair (Lv ${faction.granaryLevel}).`,
+          });
+        } else {
+          faction.irrigationLevel -= 1;
+          events.push({
+            year: world.year,
+            month: world.month,
+            category: "ECONOMY",
+            summary: `With an empty treasury, ${faction.name}'s irrigation works fell into disrepair (Lv ${faction.irrigationLevel}).`,
+          });
+        }
+      }
     } else {
       faction.gold = nextGold;
+    }
+
+    // Autonomous investment: diminishing returns + fiscal sustainability replace any hard cap.
+    const { baseFood: currentBaseFood, perManpower: currentPerManpower } =
+      getFoodProductionParams(faction.irrigationLevel);
+    const currentSpoilageThreshold = getFoodSpoilageThreshold(
+      faction.granaryLevel
+    );
+    const currentInfraUpkeep =
+      faction.irrigationLevel * IRRIGATION_UPKEEP_PER_LEVEL +
+      faction.granaryLevel * GRANARY_UPKEEP_PER_LEVEL;
+    const currentUpkeep =
+      Math.ceil(faction.manpower * militaryUpkeepRate) + currentInfraUpkeep;
+    const currentFoodConsumed = Math.ceil(
+      faction.manpower * FOOD_CONSUMPTION_PER_MANPOWER
+    );
+    const currentExpectedMonthlyProd =
+      (currentBaseFood + faction.manpower * currentPerManpower) *
+      ANNUAL_SEASON_MULTIPLIER;
+    // Exclude rare trade windfalls (3%/mo) so permanent upkeep relies on recurring taxes.
+    const expectedTaxIncome = 28 + faction.manpower * 0.052 * 1.015;
+    const expectedMilitaryUpkeep = Math.ceil(faction.manpower * 0.034);
+    const expectedPeaceSurplus =
+      expectedTaxIncome - expectedMilitaryUpkeep - currentInfraUpkeep;
+
+    const hasStructuralDeficit =
+      currentExpectedMonthlyProd < currentFoodConsumed * 1.15;
+    const emergencyIrrigation = faction.food === 0 && hasStructuralDeficit;
+    const standardUpkeepReserve = currentUpkeep * 6;
+    const irrigationUpkeepReserve = emergencyIrrigation
+      ? currentUpkeep * 3
+      : standardUpkeepReserve;
+    const irrigationCost = getIrrigationUpgradeCost(faction.irrigationLevel);
+    const granaryCost = getGranaryUpgradeCost(faction.granaryLevel);
+
+    const acuteDeficit =
+      faction.food < currentFoodConsumed * 2 ||
+      currentExpectedMonthlyProd < currentFoodConsumed * 1.05;
+    const wantsIrrigation =
+      faction.food < currentFoodConsumed * 2.5 || hasStructuralDeficit;
+    const significantSpoilage =
+      spoilage > Math.max(5, Math.floor(currentFoodConsumed * 0.02));
+    const wantsGranary =
+      significantSpoilage ||
+      (!acuteDeficit &&
+        (faction.food >= currentSpoilageThreshold * 0.85 ||
+          currentSpoilageThreshold < currentFoodConsumed * 4));
+    
+    const minIrrigationSurplus = emergencyIrrigation
+      ? IRRIGATION_UPKEEP_PER_LEVEL
+      : IRRIGATION_UPKEEP_PER_LEVEL + 5;
+    const canAffordIrrigation =
+      faction.gold >= irrigationCost + irrigationUpkeepReserve &&
+      expectedPeaceSurplus >= minIrrigationSurplus;
+    const canAffordGranary =
+      faction.gold >= granaryCost + standardUpkeepReserve &&
+      expectedPeaceSurplus >= GRANARY_UPKEEP_PER_LEVEL + 5;
+
+    let upgrade: "IRRIGATION" | "GRANARY" | null = null;
+    if (wantsIrrigation && canAffordIrrigation && wantsGranary && canAffordGranary) {
+      if (acuteDeficit) {
+        upgrade = "IRRIGATION";
+      } else if (significantSpoilage || faction.granaryLevel < faction.irrigationLevel) {
+        upgrade = "GRANARY";
+      } else {
+        upgrade = "IRRIGATION";
+      }
+    } else if (wantsIrrigation && canAffordIrrigation) {
+      upgrade = "IRRIGATION";
+    } else if (wantsGranary && canAffordGranary) {
+      upgrade = "GRANARY";
+    }
+
+    if (upgrade === "IRRIGATION") {
+      faction.gold -= irrigationCost;
+      faction.irrigationLevel += 1;
+      events.push({
+        year: world.year,
+        month: world.month,
+        category: "ECONOMY",
+        summary: `${faction.name} invested ${irrigationCost} gold to expand irrigation works (Lv ${faction.irrigationLevel}).`,
+      });
+    } else if (upgrade === "GRANARY") {
+      faction.gold -= granaryCost;
+      faction.granaryLevel += 1;
+      const nextThreshold = getFoodSpoilageThreshold(faction.granaryLevel);
+      events.push({
+        year: world.year,
+        month: world.month,
+        category: "ECONOMY",
+        summary: `${faction.name} invested ${granaryCost} gold to reinforce granaries (Lv ${faction.granaryLevel}, spoilage threshold ${nextThreshold}).`,
+      });
     }
   }
 }
@@ -379,7 +519,7 @@ function runConflictPhase(
   relationships: RelationshipDTO[],
   events: NewEventLogInput[],
   rng: SeededRng,
-  neutralizeFactionRelations: (factionId: number) => void
+  collapseFaction: (faction: FactionDTO) => void
 ): void {
   for (const rel of relationships) {
     if (rel.state !== "WAR") {
@@ -439,10 +579,7 @@ function runConflictPhase(
       const spoilsFood = loser.food;
       winner.gold += spoilsGold;
       winner.food += spoilsFood;
-      loser.gold = 0;
-      loser.food = 0;
-      loser.status = "FALLEN";
-      neutralizeFactionRelations(loser.id);
+      collapseFaction(loser);
 
       events.push({
         year: world.year,
@@ -455,10 +592,7 @@ function runConflictPhase(
       const spoilsFood = winner.food;
       loser.gold += spoilsGold;
       loser.food += spoilsFood;
-      winner.gold = 0;
-      winner.food = 0;
-      winner.status = "FALLEN";
-      neutralizeFactionRelations(winner.id);
+      collapseFaction(winner);
 
       events.push({
         year: world.year,
@@ -467,14 +601,8 @@ function runConflictPhase(
         summary: `${winner.name} collapsed from catastrophic losses despite winning the field against ${loser.name}; ${loser.name} survived and seized ${spoilsGold} gold, ${spoilsFood} food.`,
       });
     } else if (!winnerAlive && !loserAlive) {
-      winner.gold = 0;
-      winner.food = 0;
-      loser.gold = 0;
-      loser.food = 0;
-      winner.status = "FALLEN";
-      loser.status = "FALLEN";
-      neutralizeFactionRelations(winner.id);
-      neutralizeFactionRelations(loser.id);
+      collapseFaction(winner);
+      collapseFaction(loser);
 
       events.push({
         year: world.year,

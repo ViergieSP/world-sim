@@ -98,6 +98,8 @@ export function generateWorldData(seed: string, factionCount = 5): GeneratedWorl
       food: rng.int(650, 1250),
       aggression,
       status: "ACTIVE",
+      irrigationLevel: 0,
+      granaryLevel: 0,
     });
   }
 

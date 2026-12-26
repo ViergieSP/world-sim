@@ -1,5 +1,5 @@
 import { Prisma } from "@/generated/prisma/client";
-import { prisma } from "@/lib/prisma";
+import { ensureSqlitePragmas, prisma } from "@/lib/prisma";
 import { generateWorldData } from "./generator";
 import { generateSeed } from "./prng";
 import { simulateTicks } from "./rules";
@@ -14,15 +14,108 @@ import {
 
 const LATEST_LOGS_LIMIT = 50;
 const TRANSACTION_TIMEOUT_MS = 30_000;
+const SQLITE_RETRY_MAX_ATTEMPTS = 5;
+const SQLITE_RETRY_BASE_DELAY_MS = 40;
+const SQLITE_RETRY_MAX_DELAY_MS = 500;
 
 // Serialize SQLite transactions in-process to prevent SQLITE_BUSY and torn reads.
 const globalForMutex = globalThis as unknown as {
   simWriteQueue: Promise<unknown> | undefined;
 };
 
+function isSqliteBusyError(error: unknown): boolean {
+  const visited = new Set<unknown>();
+  const stack: unknown[] = [error];
+
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current || typeof current !== "object" || visited.has(current)) {
+      continue;
+    }
+    visited.add(current);
+
+    const record = current as {
+      code?: unknown;
+      originalCode?: unknown;
+      kind?: unknown;
+      message?: unknown;
+      originalMessage?: unknown;
+      cause?: unknown;
+      meta?: unknown;
+    };
+
+    if (
+      record.code === "P2034" ||
+      record.kind === "TransactionWriteConflict" ||
+      (typeof record.code === "string" && record.code.startsWith("SQLITE_BUSY")) ||
+      (typeof record.originalCode === "string" &&
+        record.originalCode.startsWith("SQLITE_BUSY"))
+    ) {
+      return true;
+    }
+
+    for (const text of [record.message, record.originalMessage]) {
+      if (typeof text === "string") {
+        const lower = text.toLowerCase();
+        if (
+          lower.includes("sqlite_busy") ||
+          lower.includes("database is locked") ||
+          lower.includes("database table is locked")
+        ) {
+          return true;
+        }
+      }
+    }
+
+    if (record.cause) {
+      stack.push(record.cause);
+    }
+    if (record.meta && typeof record.meta === "object") {
+      const driverAdapterError = (
+        record.meta as { driverAdapterError?: unknown }
+      ).driverAdapterError;
+      if (driverAdapterError) {
+        stack.push(driverAdapterError);
+      }
+    }
+  }
+
+  return false;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function withSqliteRetry<T>(task: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await task();
+    } catch (error) {
+      if (!isSqliteBusyError(error) || attempt >= SQLITE_RETRY_MAX_ATTEMPTS) {
+        throw error;
+      }
+      const cap = Math.min(
+        SQLITE_RETRY_MAX_DELAY_MS,
+        SQLITE_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1)
+      );
+      const delayMs = Math.round(cap * (0.5 + Math.random() * 0.5));
+      await sleep(delayMs);
+    }
+  }
+}
+
+
 function withDbLock<T>(task: () => Promise<T>): Promise<T> {
   const previous = globalForMutex.simWriteQueue ?? Promise.resolve();
-  const next = previous.catch(() => undefined).then(task);
+  const next = previous
+    .catch(() => undefined)
+    .then(() =>
+      withSqliteRetry(async () => {
+        await ensureSqlitePragmas();
+        return task();
+      })
+    );
   globalForMutex.simWriteQueue = next.catch(() => undefined);
   return next;
 }
@@ -54,6 +147,8 @@ async function loadSnapshot(tx: Prisma.TransactionClient): Promise<WorldSnapshot
       food: f.food,
       aggression: f.aggression,
       status: toFactionStatus(f.status),
+      irrigationLevel: f.irrigationLevel,
+      granaryLevel: f.granaryLevel,
     })),
     relationships: relationships.map((r) => ({
       id: r.id,
@@ -87,7 +182,8 @@ async function queryLatestLogs(
 
 async function persistTicksTransaction(
   tx: Prisma.TransactionClient,
-  steps: number
+  steps: number,
+  category?: EventCategory
 ): Promise<{ state: SimStateResponse; eventsGenerated: number }> {
   const initialSnapshot = await loadSnapshot(tx);
   const { snapshot, events } = simulateTicks(initialSnapshot, steps);
@@ -110,7 +206,9 @@ async function persistTicksTransaction(
       prev.gold !== faction.gold ||
       prev.manpower !== faction.manpower ||
       prev.food !== faction.food ||
-      prev.status !== faction.status
+      prev.status !== faction.status ||
+      prev.irrigationLevel !== faction.irrigationLevel ||
+      prev.granaryLevel !== faction.granaryLevel
     ) {
       await tx.faction.update({
         where: { id: faction.id },
@@ -119,6 +217,8 @@ async function persistTicksTransaction(
           manpower: faction.manpower,
           food: faction.food,
           status: faction.status,
+          irrigationLevel: faction.irrigationLevel,
+          granaryLevel: faction.granaryLevel,
         },
       });
     }
@@ -149,7 +249,7 @@ async function persistTicksTransaction(
     });
   }
 
-  const eventLogs = await queryLatestLogs(tx);
+  const eventLogs = await queryLatestLogs(tx, category);
 
   return {
     state: {
@@ -163,14 +263,15 @@ async function persistTicksTransaction(
 }
 
 /** Atomically advances the world by exactly 1 month inside a Prisma transaction. */
-export async function advanceTick(): Promise<SimStateResponse> {
-  const result = await advanceTicks(1);
+export async function advanceTick(category?: EventCategory): Promise<SimStateResponse> {
+  const result = await advanceTicks(1, category);
   return result.state;
 }
 
 /** Atomically advances the world by N months inside a single Prisma transaction. */
 export async function advanceTicks(
-  steps = 1
+  steps = 1,
+  category?: EventCategory
 ): Promise<{ state: SimStateResponse; ticksProcessed: number; eventsGenerated: number }> {
   if (!Number.isInteger(steps) || steps < 1 || steps > 1200) {
     throw new RangeError("steps must be an integer between 1 and 1200.");
@@ -178,7 +279,7 @@ export async function advanceTicks(
 
   return withDbLock(async () => {
     const result = await prisma.$transaction(
-      (tx) => persistTicksTransaction(tx, steps),
+      (tx) => persistTicksTransaction(tx, steps, category),
       { timeout: TRANSACTION_TIMEOUT_MS }
     );
 
@@ -277,6 +378,8 @@ export async function resetWorld(seed?: string): Promise<SimStateResponse> {
             food: f.food,
             aggression: f.aggression,
             status: toFactionStatus(f.status),
+            irrigationLevel: f.irrigationLevel,
+            granaryLevel: f.granaryLevel,
           })),
           relationships: createdRelationships.map((r) => ({
             id: r.id,

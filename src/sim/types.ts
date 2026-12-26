@@ -28,6 +28,8 @@ export interface FactionDTO {
   food: number;
   aggression: number;
   status: FactionStatus;
+  irrigationLevel: number;
+  granaryLevel: number;
 }
 
 export interface RelationshipDTO {
@@ -72,6 +74,8 @@ export interface GeneratedFactionInput {
   food: number;
   aggression: number;
   status: FactionStatus;
+  irrigationLevel: number;
+  granaryLevel: number;
 }
 
 export interface GeneratedRelationshipInput {
@@ -130,4 +134,47 @@ export function toRelationshipState(value: string): RelationshipState {
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+export const FOOD_CONSUMPTION_PER_MANPOWER = 0.12;
+export const FOOD_SPOILAGE_THRESHOLD = 600;
+export const FOOD_SPOILAGE_RATE = 0.035;
+export const IRRIGATION_UPKEEP_PER_LEVEL = 6;
+export const GRANARY_UPKEEP_PER_LEVEL = 3;
+// Mean of Spring (1.12), Summer (1.05), Autumn (1.38), Winter (0.52).
+export const ANNUAL_SEASON_MULTIPLIER = 1.0175;
+
+const IRRIGATION_EFF_HEADROOM = 0.028; // perManpower asymptote: 0.072 + 0.028 = 0.100
+const IRRIGATION_EFF_HALF_LIFE = 8;
+const MIN_SPOILAGE_RATE = 0.008;
+
+export function getFoodProductionParams(irrigationLevel: number): {
+  baseFood: number;
+  perManpower: number;
+} {
+  const lv = Math.max(0, irrigationLevel);
+  return {
+    baseFood: 68 + 28 * Math.log1p(lv),
+    perManpower: 0.072 + IRRIGATION_EFF_HEADROOM * (lv / (lv + IRRIGATION_EFF_HALF_LIFE)),
+  };
+}
+
+export function getFoodSpoilageThreshold(granaryLevel: number): number {
+  const lv = Math.max(0, granaryLevel);
+  return FOOD_SPOILAGE_THRESHOLD + Math.round(700 * Math.log1p(lv));
+}
+
+export function getFoodSpoilageRate(granaryLevel: number): number {
+  const lv = Math.max(0, granaryLevel);
+  return MIN_SPOILAGE_RATE + (FOOD_SPOILAGE_RATE - MIN_SPOILAGE_RATE) * (6 / (lv + 6));
+}
+
+export function getIrrigationUpgradeCost(currentLevel: number): number {
+  const lv = Math.max(0, currentLevel);
+  return Math.round(350 + 250 * lv + 90 * lv * lv);
+}
+
+export function getGranaryUpgradeCost(currentLevel: number): number {
+  const lv = Math.max(0, currentLevel);
+  return Math.round(280 + 180 * lv + 65 * lv * lv);
 }

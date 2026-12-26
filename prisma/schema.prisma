@@ -16,13 +16,15 @@ model World {
 }
 
 model Faction {
-  id         Int    @id @default(autoincrement())
-  name       String @unique
-  gold       Int
-  manpower   Int
-  food       Int
-  aggression Float
-  status     String @default("ACTIVE") // "ACTIVE" | "FALLEN"
+  id              Int    @id @default(autoincrement())
+  name            String @unique
+  gold            Int
+  manpower        Int
+  food            Int
+  aggression      Float
+  status          String @default("ACTIVE") // "ACTIVE" | "FALLEN"
+  irrigationLevel Int    @default(0)
+  granaryLevel    Int    @default(0)
 
   relationshipsAsA Relationship[] @relation("RelationshipFactionA")
   relationshipsAsB Relationship[] @relation("RelationshipFactionB")

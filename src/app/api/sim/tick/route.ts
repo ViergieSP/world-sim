@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { advanceTicks } from "@/sim/engine";
+import { EventCategory, isEventCategory } from "@/sim/types";
 
 export async function POST(request: NextRequest) {
   try {
     let steps = 1;
+    let category: EventCategory | undefined;
     const rawBody = await request.text();
 
     if (rawBody.trim().length > 0) {
@@ -24,9 +26,29 @@ export async function POST(request: NextRequest) {
         }
         steps = candidate;
       }
+      if ("category" in parsed) {
+        const candidate = (parsed as { category: unknown }).category;
+        if (candidate !== undefined) {
+          if (typeof candidate !== "string") {
+            return NextResponse.json(
+              { error: "category must be a string." },
+              { status: 400 }
+            );
+          }
+          if (candidate !== "ALL") {
+            if (!isEventCategory(candidate)) {
+              return NextResponse.json(
+                { error: `Invalid category filter: "${candidate}".` },
+                { status: 400 }
+              );
+            }
+            category = candidate;
+          }
+        }
+      }
     }
 
-    const result = await advanceTicks(steps);
+    const result = await advanceTicks(steps, category);
     return NextResponse.json({
       ...result.state,
       ticksProcessed: result.ticksProcessed,

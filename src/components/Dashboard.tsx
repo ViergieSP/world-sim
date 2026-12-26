@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EVENT_CATEGORIES,
   EventCategory,
+  getFoodSpoilageThreshold,
   getSeasonForMonth,
   SimStateResponse,
 } from "@/sim/types";
@@ -13,6 +14,7 @@ type CategoryFilter = "ALL" | EventCategory;
 interface DashboardProps {
   initialState: SimStateResponse | null;
   initialError: string | null;
+  initialNotInitialized: boolean;
 }
 
 const MONTH_LABELS = [
@@ -46,6 +48,16 @@ const NUMBER_FORMAT = new Intl.NumberFormat("en-US");
 
 function formatNumber(value: number): string {
   return NUMBER_FORMAT.format(value);
+}
+
+function formatCompactNumber(value: number): string {
+  if (value >= 999_950) {
+    return `${(value / 1_000_000).toFixed(2)}M`;
+  }
+  if (value >= 10_000) {
+    return `${(value / 1_000).toFixed(1)}k`;
+  }
+  return formatNumber(value);
 }
 
 function isAbortError(error: unknown): boolean {
@@ -98,23 +110,25 @@ function ResourceBar({
   colorClass,
   label,
   warning,
+  title,
 }: {
   value: number;
   max: number;
   colorClass: string;
   label: string;
   warning?: boolean;
+  title?: string;
 }) {
   const pct = Math.min(100, Math.round((value / Math.max(1, max)) * 100));
 
   return (
-    <div className="min-w-[116px]">
-      <div className="mb-1 flex items-center justify-between text-xs">
+    <div className="min-w-[104px]" title={title ?? formatNumber(value)}>
+      <div className="mb-1 flex items-center justify-between gap-2 text-xs">
         <span className={warning ? "font-medium text-rose-400" : "text-zinc-400"}>
           {label}
         </span>
         <span className={`font-mono tabular-nums ${warning ? "text-rose-300" : "text-zinc-200"}`}>
-          {formatNumber(value)}
+          {formatCompactNumber(value)}
         </span>
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
@@ -127,9 +141,14 @@ function ResourceBar({
   );
 }
 
-export function Dashboard({ initialState, initialError }: DashboardProps) {
+export function Dashboard({
+  initialState,
+  initialError,
+  initialNotInitialized,
+}: DashboardProps) {
   const [state, setState] = useState<SimStateResponse | null>(initialState);
   const [error, setError] = useState<string | null>(initialError);
+  const [notInitialized, setNotInitialized] = useState(initialNotInitialized);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("ALL");
   const [confirmReset, setConfirmReset] = useState(false);
@@ -191,31 +210,17 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
       const res = await fetch("/api/sim/tick", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ steps }),
+        body: JSON.stringify(
+          categoryFilter === "ALL" ? { steps } : { steps, category: categoryFilter }
+        ),
       });
       const data = await readJsonResponse<SimStateResponse>(res);
-      const nextUnfilteredState: SimStateResponse = {
+      setState({
         world: data.world,
         factions: data.factions,
         relationships: data.relationships,
         eventLogs: data.eventLogs,
-      };
-
-      if (categoryFilter === "ALL") {
-        setState(nextUnfilteredState);
-      } else {
-        try {
-          await fetchFilteredState(categoryFilter);
-        } catch (refreshErr) {
-          setState(nextUnfilteredState);
-          setCategoryFilter("ALL");
-          setError(
-            `Simulation advanced, but failed to refresh ${categoryFilter} events: ${
-              refreshErr instanceof Error ? refreshErr.message : "Unknown error."
-            } Showing ALL latest events.`
-          );
-        }
-      }
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to advance simulation.");
     } finally {
@@ -240,10 +245,36 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
       cancelPendingFilterFetch();
       const res = await fetch("/api/sim/reset", { method: "POST" });
       const data = await readJsonResponse<SimStateResponse>(res);
+      setNotInitialized(false);
       setCategoryFilter("ALL");
       setState(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reset world.");
+    } finally {
+      mutationInFlightRef.current = false;
+      setBusyAction(null);
+    }
+  };
+
+  const handleRetry = async () => {
+    if (mutationInFlightRef.current) return;
+    mutationInFlightRef.current = true;
+    setBusyAction("retry");
+
+    try {
+      cancelPendingFilterFetch();
+      const res = await fetch("/api/sim/state", { cache: "no-store" });
+      const data = await readJsonResponse<SimStateResponse>(res);
+      setError(null);
+      setNotInitialized(false);
+      setState(data);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to load world state.";
+      if (message.includes("not been initialized")) {
+        setNotInitialized(true);
+      }
+      setError(message);
     } finally {
       mutationInFlightRef.current = false;
       setBusyAction(null);
@@ -308,7 +339,14 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
         const shortName = faction.name.split(" ")[0] ?? faction.name;
         const label =
           (shortCounts.get(shortName) ?? 0) > 1 ? faction.name : shortName;
-        return [faction.id, { label, fullName: faction.name }];
+        return [
+          faction.id,
+          {
+            label,
+            fullName: faction.name,
+            isFallen: faction.status === "FALLEN",
+          },
+        ];
       })
     );
   }, [state]);
@@ -317,16 +355,27 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
     return (
       <main className="mx-auto flex min-h-screen max-w-2xl flex-col items-center justify-center p-6 text-center">
         <div className="w-full rounded-xl border border-zinc-800 bg-zinc-900/70 p-8 shadow-2xl">
-          <h1 className="text-xl font-semibold text-zinc-100">World Not Initialized</h1>
+          <h1 className="text-xl font-semibold text-zinc-100">
+            {notInitialized ? "World Not Initialized" : "Unable to Load World State"}
+          </h1>
           <p className="mt-2 text-sm text-zinc-400">
-            {error ?? "No world record was found in the SQLite database."}
+            {error ??
+              (notInitialized
+                ? "No world record was found in the SQLite database."
+                : "Failed to load world state from the SQLite database.")}
           </p>
           <button
-            onClick={handleReset}
+            onClick={notInitialized ? handleReset : handleRetry}
             disabled={busyAction !== null}
             className="mt-6 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:opacity-50"
           >
-            {busyAction === "reset" ? "Generating World..." : "Initialize New World"}
+            {notInitialized
+              ? busyAction === "reset"
+                ? "Generating World..."
+                : "Initialize New World"
+              : busyAction === "retry"
+                ? "Retrying..."
+                : "Retry"}
           </button>
         </div>
       </main>
@@ -497,6 +546,7 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                     const isAtWar =
                       !isFallen && (metrics?.warFactionIds.has(faction.id) ?? false);
                     const aggPct = Math.round(faction.aggression * 100);
+                    const spoilageThreshold = getFoodSpoilageThreshold(faction.granaryLevel);
 
                     return (
                       <tr
@@ -517,6 +567,28 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                               {faction.name}
                             </span>
                           </div>
+
+                          {(faction.irrigationLevel > 0 || faction.granaryLevel > 0) && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {faction.irrigationLevel > 0 && (
+                                <span
+                                  title="Irrigation level"
+                                  className="rounded border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300"
+                                >
+                                  Irr L{faction.irrigationLevel}
+                                </span>
+                              )}
+                              {faction.granaryLevel > 0 && (
+                                <span
+                                  title={`Granary level (spoilage threshold ${formatNumber(spoilageThreshold)})`}
+                                  className="rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
+                                >
+                                  Grn L{faction.granaryLevel}
+                                </span>
+                              )}
+                            </div>
+                          )}
+
                           {isStarving && (
                             <span className="mt-0.5 inline-block text-[10px] font-medium uppercase tracking-wider text-rose-400">
                               Starving
@@ -582,6 +654,11 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                             }
                             label="Food"
                             warning={isStarving}
+                            title={
+                              isFallen
+                                ? "0 food"
+                                : `${formatNumber(faction.food)} food (spoilage threshold ${formatNumber(spoilageThreshold)})`
+                            }
                           />
                         </td>
                       </tr>
@@ -606,41 +683,70 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                 const displayA = factionDisplayById.get(rel.factionAId) ?? {
                   label: `#${rel.factionAId}`,
                   fullName: `#${rel.factionAId}`,
+                  isFallen: false,
                 };
                 const displayB = factionDisplayById.get(rel.factionBId) ?? {
                   label: `#${rel.factionBId}`,
                   fullName: `#${rel.factionBId}`,
+                  isFallen: false,
                 };
+                const hasFallen = displayA.isFallen || displayB.isFallen;
+                const titleA = displayA.isFallen
+                  ? `${displayA.fullName} (Fallen)`
+                  : displayA.fullName;
+                const titleB = displayB.isFallen
+                  ? `${displayB.fullName} (Fallen)`
+                  : displayB.fullName;
 
                 return (
                   <div
                     key={rel.id}
                     className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs ${
-                      RELATION_STYLES[rel.state] ?? RELATION_STYLES.NEUTRAL
+                      hasFallen
+                        ? `${RELATION_STYLES.NEUTRAL} opacity-55`
+                        : (RELATION_STYLES[rel.state] ?? RELATION_STYLES.NEUTRAL)
                     }`}
                   >
                     <div
                       className="truncate text-zinc-200"
-                      title={`${displayA.fullName} ↔ ${displayB.fullName}`}
+                      title={`${titleA} ↔ ${titleB}`}
                     >
-                      <span>{displayA.label}</span>
+                      <span
+                        className={
+                          displayA.isFallen ? "line-through text-zinc-500" : undefined
+                        }
+                      >
+                        {displayA.label}
+                      </span>
                       <span className="mx-1.5 text-zinc-500">↔</span>
-                      <span>{displayB.label}</span>
+                      <span
+                        className={
+                          displayB.isFallen ? "line-through text-zinc-500" : undefined
+                        }
+                      >
+                        {displayB.label}
+                      </span>
                     </div>
                     <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
                       <span
                         className={
-                          rel.opinion > 0
-                            ? "text-emerald-300"
-                            : rel.opinion < 0
-                              ? "text-rose-300"
-                              : "text-zinc-400"
+                          hasFallen
+                            ? "text-zinc-500"
+                            : rel.opinion > 0
+                              ? "text-emerald-300"
+                              : rel.opinion < 0
+                                ? "text-rose-300"
+                                : "text-zinc-400"
                         }
                       >
-                        {rel.opinion > 0 ? `+${rel.opinion}` : rel.opinion}
+                        {hasFallen
+                          ? "—"
+                          : rel.opinion > 0
+                            ? `+${rel.opinion}`
+                            : rel.opinion}
                       </span>
                       <span className="rounded border border-current/25 px-1.5 py-0.5 text-[10px] font-semibold">
-                        {rel.state}
+                        {hasFallen ? "FALLEN" : rel.state}
                       </span>
                     </div>
                   </div>
