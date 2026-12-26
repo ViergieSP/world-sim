@@ -14,6 +14,7 @@ type CategoryFilter = "ALL" | EventCategory;
 interface DashboardProps {
   initialState: SimStateResponse | null;
   initialError: string | null;
+  initialNotInitialized: boolean;
 }
 
 const MONTH_LABELS = [
@@ -140,9 +141,14 @@ function ResourceBar({
   );
 }
 
-export function Dashboard({ initialState, initialError }: DashboardProps) {
+export function Dashboard({
+  initialState,
+  initialError,
+  initialNotInitialized,
+}: DashboardProps) {
   const [state, setState] = useState<SimStateResponse | null>(initialState);
   const [error, setError] = useState<string | null>(initialError);
+  const [notInitialized, setNotInitialized] = useState(initialNotInitialized);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("ALL");
   const [confirmReset, setConfirmReset] = useState(false);
@@ -239,10 +245,36 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
       cancelPendingFilterFetch();
       const res = await fetch("/api/sim/reset", { method: "POST" });
       const data = await readJsonResponse<SimStateResponse>(res);
+      setNotInitialized(false);
       setCategoryFilter("ALL");
       setState(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to reset world.");
+    } finally {
+      mutationInFlightRef.current = false;
+      setBusyAction(null);
+    }
+  };
+
+  const handleRetry = async () => {
+    if (mutationInFlightRef.current) return;
+    mutationInFlightRef.current = true;
+    setBusyAction("retry");
+
+    try {
+      cancelPendingFilterFetch();
+      const res = await fetch("/api/sim/state", { cache: "no-store" });
+      const data = await readJsonResponse<SimStateResponse>(res);
+      setError(null);
+      setNotInitialized(false);
+      setState(data);
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to load world state.";
+      if (message.includes("not been initialized")) {
+        setNotInitialized(true);
+      }
+      setError(message);
     } finally {
       mutationInFlightRef.current = false;
       setBusyAction(null);
@@ -323,16 +355,27 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
     return (
       <main className="mx-auto flex min-h-screen max-w-2xl flex-col items-center justify-center p-6 text-center">
         <div className="w-full rounded-xl border border-zinc-800 bg-zinc-900/70 p-8 shadow-2xl">
-          <h1 className="text-xl font-semibold text-zinc-100">World Not Initialized</h1>
+          <h1 className="text-xl font-semibold text-zinc-100">
+            {notInitialized ? "World Not Initialized" : "Unable to Load World State"}
+          </h1>
           <p className="mt-2 text-sm text-zinc-400">
-            {error ?? "No world record was found in the SQLite database."}
+            {error ??
+              (notInitialized
+                ? "No world record was found in the SQLite database."
+                : "Failed to load world state from the SQLite database.")}
           </p>
           <button
-            onClick={handleReset}
+            onClick={notInitialized ? handleReset : handleRetry}
             disabled={busyAction !== null}
             className="mt-6 rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white transition hover:bg-indigo-500 disabled:opacity-50"
           >
-            {busyAction === "reset" ? "Generating World..." : "Initialize New World"}
+            {notInitialized
+              ? busyAction === "reset"
+                ? "Generating World..."
+                : "Initialize New World"
+              : busyAction === "retry"
+                ? "Retrying..."
+                : "Retry"}
           </button>
         </div>
       </main>

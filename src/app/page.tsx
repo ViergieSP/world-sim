@@ -10,15 +10,24 @@ async function WorldDashboard() {
 
   let initialState: SimStateResponse | null = null;
   let initialError: string | null = null;
+  let initialNotInitialized = false;
 
   try {
     initialState = await getWorldState();
   } catch (error) {
-    initialError =
-      error instanceof Error ? error.message : "Database is not initialized.";
+    const message =
+      error instanceof Error ? error.message : "Failed to load world state.";
+    initialError = message;
+    initialNotInitialized = message.includes("not been initialized");
   }
 
-  return <Dashboard initialState={initialState} initialError={initialError} />;
+  return (
+    <Dashboard
+      initialState={initialState}
+      initialError={initialError}
+      initialNotInitialized={initialNotInitialized}
+    />
+  );
 }
 
 export default function HomePage() {
