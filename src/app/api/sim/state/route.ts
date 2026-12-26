@@ -6,11 +6,11 @@ export async function GET(request: NextRequest) {
   try {
     const rawCategory = request.nextUrl.searchParams.get("category");
     const category =
-      rawCategory && rawCategory !== "ALL" && isEventCategory(rawCategory)
+      rawCategory !== null && rawCategory !== "ALL" && isEventCategory(rawCategory)
         ? rawCategory
         : undefined;
 
-    if (rawCategory && rawCategory !== "ALL" && !category) {
+    if (rawCategory !== null && rawCategory !== "ALL" && !category) {
       return NextResponse.json(
         { error: `Invalid category filter: "${rawCategory}".` },
         { status: 400 }
