@@ -307,7 +307,14 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
         const shortName = faction.name.split(" ")[0] ?? faction.name;
         const label =
           (shortCounts.get(shortName) ?? 0) > 1 ? faction.name : shortName;
-        return [faction.id, { label, fullName: faction.name }];
+        return [
+          faction.id,
+          {
+            label,
+            fullName: faction.name,
+            isFallen: faction.status === "FALLEN",
+          },
+        ];
       })
     );
   }, [state]);
@@ -633,41 +640,70 @@ export function Dashboard({ initialState, initialError }: DashboardProps) {
                 const displayA = factionDisplayById.get(rel.factionAId) ?? {
                   label: `#${rel.factionAId}`,
                   fullName: `#${rel.factionAId}`,
+                  isFallen: false,
                 };
                 const displayB = factionDisplayById.get(rel.factionBId) ?? {
                   label: `#${rel.factionBId}`,
                   fullName: `#${rel.factionBId}`,
+                  isFallen: false,
                 };
+                const hasFallen = displayA.isFallen || displayB.isFallen;
+                const titleA = displayA.isFallen
+                  ? `${displayA.fullName} (Fallen)`
+                  : displayA.fullName;
+                const titleB = displayB.isFallen
+                  ? `${displayB.fullName} (Fallen)`
+                  : displayB.fullName;
 
                 return (
                   <div
                     key={rel.id}
                     className={`flex items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs ${
-                      RELATION_STYLES[rel.state] ?? RELATION_STYLES.NEUTRAL
+                      hasFallen
+                        ? `${RELATION_STYLES.NEUTRAL} opacity-55`
+                        : (RELATION_STYLES[rel.state] ?? RELATION_STYLES.NEUTRAL)
                     }`}
                   >
                     <div
                       className="truncate text-zinc-200"
-                      title={`${displayA.fullName} ↔ ${displayB.fullName}`}
+                      title={`${titleA} ↔ ${titleB}`}
                     >
-                      <span>{displayA.label}</span>
+                      <span
+                        className={
+                          displayA.isFallen ? "line-through text-zinc-500" : undefined
+                        }
+                      >
+                        {displayA.label}
+                      </span>
                       <span className="mx-1.5 text-zinc-500">↔</span>
-                      <span>{displayB.label}</span>
+                      <span
+                        className={
+                          displayB.isFallen ? "line-through text-zinc-500" : undefined
+                        }
+                      >
+                        {displayB.label}
+                      </span>
                     </div>
                     <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
                       <span
                         className={
-                          rel.opinion > 0
-                            ? "text-emerald-300"
-                            : rel.opinion < 0
-                              ? "text-rose-300"
-                              : "text-zinc-400"
+                          hasFallen
+                            ? "text-zinc-500"
+                            : rel.opinion > 0
+                              ? "text-emerald-300"
+                              : rel.opinion < 0
+                                ? "text-rose-300"
+                                : "text-zinc-400"
                         }
                       >
-                        {rel.opinion > 0 ? `+${rel.opinion}` : rel.opinion}
+                        {hasFallen
+                          ? "—"
+                          : rel.opinion > 0
+                            ? `+${rel.opinion}`
+                            : rel.opinion}
                       </span>
                       <span className="rounded border border-current/25 px-1.5 py-0.5 text-[10px] font-semibold">
-                        {rel.state}
+                        {hasFallen ? "FALLEN" : rel.state}
                       </span>
                     </div>
                   </div>

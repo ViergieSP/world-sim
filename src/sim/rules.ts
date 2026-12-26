@@ -56,6 +56,7 @@ export function simulateTick(input: WorldSnapshot): TickResult {
     for (const rel of relationships) {
       if (rel.factionAId === faction.id || rel.factionBId === faction.id) {
         rel.state = "NEUTRAL";
+        rel.opinion = 0;
       }
     }
   };
