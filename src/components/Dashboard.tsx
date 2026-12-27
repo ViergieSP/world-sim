@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   EVENT_CATEGORIES,
   EventCategory,
+  getAllyCoordinationMultiplier,
+  getAllyTradeIncome,
   getFoodSpoilageThreshold,
   getSeasonForMonth,
   SimStateResponse,
@@ -298,14 +300,45 @@ export function Dashboard({
     if (!state) return null;
 
     const activeFactions = state.factions.filter((f) => f.status === "ACTIVE");
-    const activeWars = state.relationships.filter((r) => r.state === "WAR");
-    const activeAlliances = state.relationships.filter((r) => r.state === "ALLIED");
+    const factionById = new Map(state.factions.map((f) => [f.id, f]));
+    const activeWars = state.relationships.filter((r) => {
+      if (r.state !== "WAR") return false;
+      const a = factionById.get(r.factionAId);
+      const b = factionById.get(r.factionBId);
+      return a?.status === "ACTIVE" && b?.status === "ACTIVE";
+    });
+    const activeAlliances = state.relationships.filter((r) => {
+      if (r.state !== "ALLIED") return false;
+      const a = factionById.get(r.factionAId);
+      const b = factionById.get(r.factionBId);
+      return a?.status === "ACTIVE" && b?.status === "ACTIVE";
+    });
     const totalManpower = activeFactions.reduce((sum, f) => sum + f.manpower, 0);
 
     const warFactionIds = new Set<number>();
     for (const rel of activeWars) {
       warFactionIds.add(rel.factionAId);
       warFactionIds.add(rel.factionBId);
+    }
+
+    const allyCountByFactionId = new Map<number, number>();
+    const healthyAllyCountByFactionId = new Map<number, number>();
+    for (const rel of activeAlliances) {
+      const a = factionById.get(rel.factionAId);
+      const b = factionById.get(rel.factionBId);
+      if (!a || !b) continue;
+      allyCountByFactionId.set(a.id, (allyCountByFactionId.get(a.id) ?? 0) + 1);
+      allyCountByFactionId.set(b.id, (allyCountByFactionId.get(b.id) ?? 0) + 1);
+      if (a.food > 0 && b.food > 0) {
+        healthyAllyCountByFactionId.set(
+          a.id,
+          (healthyAllyCountByFactionId.get(a.id) ?? 0) + 1
+        );
+        healthyAllyCountByFactionId.set(
+          b.id,
+          (healthyAllyCountByFactionId.get(b.id) ?? 0) + 1
+        );
+      }
     }
 
     const maxManpower = Math.max(1500, ...state.factions.map((f) => f.manpower));
@@ -319,6 +352,8 @@ export function Dashboard({
       allianceCount: activeAlliances.length,
       totalManpower,
       warFactionIds,
+      allyCountByFactionId,
+      healthyAllyCountByFactionId,
       maxManpower,
       maxGold,
       maxFood,
@@ -547,6 +582,20 @@ export function Dashboard({
                       !isFallen && (metrics?.warFactionIds.has(faction.id) ?? false);
                     const aggPct = Math.round(faction.aggression * 100);
                     const spoilageThreshold = getFoodSpoilageThreshold(faction.granaryLevel);
+                    const allyCount = isFallen
+                      ? 0
+                      : (metrics?.allyCountByFactionId.get(faction.id) ?? 0);
+                    const healthyAllyCount = isFallen
+                      ? 0
+                      : (metrics?.healthyAllyCountByFactionId.get(faction.id) ?? 0);
+                    const allyTradeGold = getAllyTradeIncome(healthyAllyCount);
+                    const maxJointBonusPct = Math.round(
+                      (getAllyCoordinationMultiplier(allyCount) - 1) * 100
+                    );
+                    const combatBonusLabel =
+                      allyCount === 1
+                        ? `+${maxJointBonusPct}% power in joint wars`
+                        : `up to +${maxJointBonusPct}% power in joint wars`;
 
                     return (
                       <tr
@@ -568,7 +617,9 @@ export function Dashboard({
                             </span>
                           </div>
 
-                          {(faction.irrigationLevel > 0 || faction.granaryLevel > 0) && (
+                          {(faction.irrigationLevel > 0 ||
+                            faction.granaryLevel > 0 ||
+                            allyCount > 0) && (
                             <div className="mt-1 flex flex-wrap gap-1">
                               {faction.irrigationLevel > 0 && (
                                 <span
@@ -584,6 +635,19 @@ export function Dashboard({
                                   className="rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300"
                                 >
                                   Grn L{faction.granaryLevel}
+                                </span>
+                              )}
+                              {allyCount > 0 && (
+                                <span
+                                  title={
+                                    allyTradeGold > 0
+                                      ? `${allyCount} defensive ${allyCount === 1 ? "ally" : "allies"} (+${allyTradeGold} gold/mo trade, famine relief, ${combatBonusLabel})`
+                                      : `${allyCount} defensive ${allyCount === 1 ? "ally" : "allies"} (trade paused during famine, famine relief, ${combatBonusLabel})`
+                                  }
+                                  className="rounded border border-sky-500/25 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] text-sky-300"
+                                >
+                                  Ally ×{allyCount}
+                                  {allyTradeGold > 0 ? ` +${allyTradeGold}g` : ""}
                                 </span>
                               )}
                             </div>
@@ -709,7 +773,11 @@ export function Dashboard({
                   >
                     <div
                       className="truncate text-zinc-200"
-                      title={`${titleA} ↔ ${titleB}`}
+                      title={
+                        !hasFallen && rel.state === "ALLIED"
+                          ? `${titleA} ↔ ${titleB} — Defensive alliance (trade, famine relief, mutual defense)`
+                          : `${titleA} ↔ ${titleB}`
+                      }
                     >
                       <span
                         className={

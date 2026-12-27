@@ -178,3 +178,20 @@ export function getGranaryUpgradeCost(currentLevel: number): number {
   const lv = Math.max(0, currentLevel);
   return Math.round(280 + 180 * lv + 65 * lv * lv);
 }
+
+export const ALLY_TRADE_GOLD_SCALE = 14;
+export const ALLY_FOOD_AID_MIN_RESERVE_MULT = 4;
+export const ALLY_FOOD_AID_MIN_RESERVE_FLOOR = 350;
+
+const ALLY_COORD_HEADROOM = 0.36; // asymptote: 1.00 + 0.36 = 1.36
+const ALLY_COORD_HALF_LIFE = 2;
+
+export function getAllyTradeIncome(healthyAllyCount: number): number {
+  const count = Math.max(0, Math.floor(healthyAllyCount));
+  return Math.round(ALLY_TRADE_GOLD_SCALE * Math.log1p(count));
+}
+
+export function getAllyCoordinationMultiplier(coBelligerentAllies: number): number {
+  const count = Math.max(0, Math.floor(coBelligerentAllies));
+  return 1 + ALLY_COORD_HEADROOM * (count / (count + ALLY_COORD_HALF_LIFE));
+}

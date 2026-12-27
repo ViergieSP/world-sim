@@ -1,9 +1,13 @@
 import { createRng, SeededRng } from "./prng";
 import {
+  ALLY_FOOD_AID_MIN_RESERVE_FLOOR,
+  ALLY_FOOD_AID_MIN_RESERVE_MULT,
   ANNUAL_SEASON_MULTIPLIER,
   clamp,
   FactionDTO,
   FOOD_CONSUMPTION_PER_MANPOWER,
+  getAllyCoordinationMultiplier,
+  getAllyTradeIncome,
   getFoodProductionParams,
   getFoodSpoilageRate,
   getFoodSpoilageThreshold,
@@ -21,6 +25,39 @@ import {
 
 const MAX_SOFT_MANPOWER = 3500;
 const COLLAPSE_MANPOWER_THRESHOLD = 35;
+
+interface EconomyFoodPlan {
+  faction: FactionDTO;
+  foodConsumed: number;
+  expectedMonthlyProd: number;
+  spoilage: number;
+  preReliefNetFood: number;
+  netFood: number;
+}
+
+function makePairKey(idA: number, idB: number): string {
+  return idA < idB ? `${idA}:${idB}` : `${idB}:${idA}`;
+}
+
+function addAdjacency(map: Map<number, number[]>, fromId: number, toId: number): void {
+  const existing = map.get(fromId);
+  if (existing) {
+    if (!existing.includes(toId)) {
+      existing.push(toId);
+    }
+  } else {
+    map.set(fromId, [toId]);
+  }
+}
+
+function addSetMember(map: Map<number, Set<number>>, key: number, value: number): void {
+  const existing = map.get(key);
+  if (existing) {
+    existing.add(value);
+  } else {
+    map.set(key, new Set([value]));
+  }
+}
 
 /** Advances world calendar by exactly 1 month. Pure function. */
 export function advanceCalendar(world: WorldDTO): WorldDTO {
@@ -45,6 +82,9 @@ export function simulateTick(input: WorldSnapshot): TickResult {
 
   const rng = createRng(`${world.seed}:${world.tick}`);
   const factionById = new Map<number, FactionDTO>(factions.map((f) => [f.id, f]));
+  const relByPair = new Map<string, RelationshipDTO>(
+    relationships.map((r) => [makePairKey(r.factionAId, r.factionBId), r])
+  );
 
   const collapseFaction = (faction: FactionDTO): void => {
     faction.status = "FALLEN";
@@ -61,9 +101,18 @@ export function simulateTick(input: WorldSnapshot): TickResult {
     }
   };
 
-  runEconomyPhase(world, factions, relationships, events, rng, collapseFaction);
-  runDiplomacyPhase(world, factionById, relationships, events, rng);
-  runConflictPhase(world, factionById, relationships, events, rng, collapseFaction);
+  runEconomyPhase(
+    world,
+    factions,
+    factionById,
+    relationships,
+    relByPair,
+    events,
+    rng,
+    collapseFaction
+  );
+  runDiplomacyPhase(world, factionById, relationships, relByPair, events, rng);
+  runConflictPhase(world, factionById, relationships, relByPair, events, rng, collapseFaction);
 
   return {
     snapshot: { world, factions, relationships },
@@ -91,21 +140,39 @@ export function simulateTicks(input: WorldSnapshot, steps: number): TickResult {
 function runEconomyPhase(
   world: WorldDTO,
   factions: FactionDTO[],
+  factionById: Map<number, FactionDTO>,
   relationships: RelationshipDTO[],
+  relByPair: Map<string, RelationshipDTO>,
   events: NewEventLogInput[],
   rng: SeededRng,
   collapseFaction: (faction: FactionDTO) => void
 ): void {
   const season = getSeasonForMonth(world.month);
-  // Snapshot start-of-tick wars so famine collapses earlier in the loop
-  // cannot switch a later opponent to peacetime upkeep in the same month.
+  // Snapshot start-of-tick wars and alliances so famine collapses earlier in the
+  // loop cannot alter upkeep or trade for other factions in the same month.
   const factionsAtWar = new Set<number>();
+  const activeAllies = new Map<number, number[]>();
+
   for (const rel of relationships) {
     if (rel.state === "WAR") {
       factionsAtWar.add(rel.factionAId);
       factionsAtWar.add(rel.factionBId);
+    } else if (rel.state === "ALLIED") {
+      const a = factionById.get(rel.factionAId);
+      const b = factionById.get(rel.factionBId);
+      if (a && b && a.status === "ACTIVE" && b.status === "ACTIVE") {
+        addAdjacency(activeAllies, a.id, b.id);
+        addAdjacency(activeAllies, b.id, a.id);
+      }
     }
   }
+  for (const allyIds of activeAllies.values()) {
+    allyIds.sort((a, b) => a - b);
+  }
+
+  // Pass 1: Compute weather, harvests, consumption, and spoilage before relief.
+  const foodPlans: EconomyFoodPlan[] = [];
+  const foodPlanById = new Map<number, EconomyFoodPlan>();
 
   for (const faction of factions) {
     if (faction.status !== "ACTIVE") {
@@ -151,7 +218,115 @@ function runEconomyPhase(
         : 0;
     const netFood = preSpoilageFood - spoilage;
 
-    if (netFood <= 0) {
+    const plan: EconomyFoodPlan = {
+      faction,
+      foodConsumed,
+      expectedMonthlyProd,
+      spoilage,
+      preReliefNetFood: netFood,
+      netFood,
+    };
+    foodPlans.push(plan);
+    foodPlanById.set(faction.id, plan);
+  }
+
+  // Compute mutual trade income from healthy (non-starving) allied pairs before relief
+  // so recipients of emergency food aid do not simultaneously collect a trade bonus.
+  const allyTradeIncomeById = new Map<number, number>();
+  for (const plan of foodPlans) {
+    if (plan.preReliefNetFood <= 0) {
+      continue;
+    }
+    const allyIds = activeAllies.get(plan.faction.id);
+    if (!allyIds) {
+      continue;
+    }
+    let healthyAllies = 0;
+    for (const allyId of allyIds) {
+      const allyPlan = foodPlanById.get(allyId);
+      if (allyPlan && allyPlan.preReliefNetFood > 0) {
+        healthyAllies += 1;
+      }
+    }
+    if (healthyAllies > 0) {
+      allyTradeIncomeById.set(plan.faction.id, getAllyTradeIncome(healthyAllies));
+    }
+  }
+
+  // Pass 2: Emergency allied food relief (strictly conserving, all-or-nothing famine prevention).
+  const starvingPlans = foodPlans
+    .filter((plan) => plan.netFood <= 0)
+    .sort((a, b) => a.faction.id - b.faction.id);
+
+  for (const recipientPlan of starvingPlans) {
+    const recipient = recipientPlan.faction;
+    const allyIds = activeAllies.get(recipient.id);
+    if (!allyIds) {
+      continue;
+    }
+
+    const minNeededToPreventFamine = -recipientPlan.netFood + 1;
+    const targetRelief =
+      -recipientPlan.netFood + Math.max(1, Math.ceil(recipientPlan.foodConsumed * 0.5));
+
+    const eligibleDonors: Array<{
+      donorPlan: EconomyFoodPlan;
+      rel: RelationshipDTO;
+      cap: number;
+    }> = [];
+
+    for (const allyId of allyIds) {
+      const donorPlan = foodPlanById.get(allyId);
+      const rel = relByPair.get(makePairKey(recipient.id, allyId));
+      if (!donorPlan || !rel || rel.state !== "ALLIED") {
+        continue;
+      }
+      const donorSafeFloor = Math.max(
+        ALLY_FOOD_AID_MIN_RESERVE_FLOOR,
+        donorPlan.foodConsumed * ALLY_FOOD_AID_MIN_RESERVE_MULT
+      );
+      const donorSurplus = Math.floor(donorPlan.netFood - donorSafeFloor);
+      if (donorSurplus > 0) {
+        eligibleDonors.push({ donorPlan, rel, cap: donorSurplus });
+      }
+    }
+
+    eligibleDonors.sort(
+      (a, b) => b.cap - a.cap || a.donorPlan.faction.id - b.donorPlan.faction.id
+    );
+
+    const totalAvailable = eligibleDonors.reduce((sum, donor) => sum + donor.cap, 0);
+    // Avoid transferring grain that still cannot lift the ally out of famine.
+    if (totalAvailable < minNeededToPreventFamine) {
+      continue;
+    }
+
+    let remaining = Math.min(targetRelief, totalAvailable);
+    for (const { donorPlan, rel, cap } of eligibleDonors) {
+      if (remaining <= 0) {
+        break;
+      }
+      const sent = Math.min(cap, remaining);
+      donorPlan.netFood -= sent;
+      recipientPlan.netFood += sent;
+      remaining -= sent;
+
+      const opinionGain = sent >= 20 ? 2 : 1;
+      rel.opinion = clamp(rel.opinion + opinionGain, -100, 100);
+      events.push({
+        year: world.year,
+        month: world.month,
+        category: "ECONOMY",
+        summary: `${donorPlan.faction.name} sent ${sent} food in emergency relief to ally ${recipient.name}.`,
+      });
+    }
+  }
+
+  // Pass 3: Resolve famine/collapse, growth, treasury, upkeep, and autonomous investments.
+  for (const plan of foodPlans) {
+    const { faction, foodConsumed, expectedMonthlyProd, spoilage } = plan;
+
+    if (plan.netFood <= 0) {
       faction.food = 0;
       const lossRate = 0.07 + rng.range(0, 0.04);
       const starvationLoss = Math.max(25, Math.ceil(faction.manpower * lossRate));
@@ -176,7 +351,7 @@ function runEconomyPhase(
         summary: `Famine swept ${faction.name} (${season.name}): ${starvationLoss} manpower lost to starvation.`,
       });
     } else {
-      faction.food = netFood;
+      faction.food = plan.netFood;
 
       // Grow only when reserves are deep and annualized output covers consumption.
       if (
@@ -189,7 +364,7 @@ function runEconomyPhase(
       }
     }
 
-    // Gold generation, military upkeep, and infrastructure maintenance.
+    // Gold generation, allied trade, military upkeep, and infrastructure maintenance.
     let windfall = 0;
     if (rng.next() < 0.03) {
       windfall = rng.int(65, 165);
@@ -201,7 +376,11 @@ function runEconomyPhase(
       });
     }
 
-    const taxIncome = Math.round(28 + faction.manpower * 0.052 * rng.range(0.85, 1.18)) + windfall;
+    const tradeBonus = allyTradeIncomeById.get(faction.id) ?? 0;
+    const taxIncome =
+      Math.round(28 + faction.manpower * 0.052 * rng.range(0.85, 1.18)) +
+      windfall +
+      tradeBonus;
     const isAtWar = factionsAtWar.has(faction.id);
     const militaryUpkeepRate = isAtWar ? 0.068 : 0.034;
     const militaryUpkeep = Math.ceil(faction.manpower * militaryUpkeepRate);
@@ -269,7 +448,7 @@ function runEconomyPhase(
     const currentExpectedMonthlyProd =
       (currentBaseFood + faction.manpower * currentPerManpower) *
       ANNUAL_SEASON_MULTIPLIER;
-    // Exclude rare trade windfalls (3%/mo) so permanent upkeep relies on recurring taxes.
+    // Exclude rare trade windfalls and temporary alliance trade so permanent upkeep relies on core taxes.
     const expectedTaxIncome = 28 + faction.manpower * 0.052 * 1.015;
     const expectedMilitaryUpkeep = Math.ceil(faction.manpower * 0.034);
     const expectedPeaceSurplus =
@@ -297,7 +476,7 @@ function runEconomyPhase(
       (!acuteDeficit &&
         (faction.food >= currentSpoilageThreshold * 0.85 ||
           currentSpoilageThreshold < currentFoodConsumed * 4));
-    
+
     const minIrrigationSurplus = emergencyIrrigation
       ? IRRIGATION_UPKEEP_PER_LEVEL
       : IRRIGATION_UPKEEP_PER_LEVEL + 5;
@@ -346,13 +525,105 @@ function runEconomyPhase(
   }
 }
 
+function getPotentialDefenderManpower(
+  defenderId: number,
+  aggressorId: number,
+  factionById: Map<number, FactionDTO>,
+  activeAlliesStartOfTick: Map<number, number[]>,
+  warEnemiesStartOfTick: Map<number, Set<number>>,
+  relByPair: Map<string, RelationshipDTO>
+): number {
+  const allyIds = activeAlliesStartOfTick.get(defenderId);
+  if (!allyIds) {
+    return 0;
+  }
+
+  const aggressorEnemies = warEnemiesStartOfTick.get(aggressorId);
+  let total = 0;
+
+  for (const allyId of allyIds) {
+    if (allyId === aggressorId || allyId === defenderId) {
+      continue;
+    }
+    const ally = factionById.get(allyId);
+    if (!ally || ally.status !== "ACTIVE") {
+      continue;
+    }
+    if (aggressorEnemies?.has(allyId)) {
+      continue;
+    }
+    const relDefAlly = relByPair.get(makePairKey(defenderId, allyId));
+    const relAggAlly = relByPair.get(makePairKey(aggressorId, allyId));
+    if (!relDefAlly || relDefAlly.state !== "ALLIED") {
+      continue;
+    }
+    if (
+      relAggAlly &&
+      relAggAlly.state === "ALLIED" &&
+      relDefAlly.opinion < relAggAlly.opinion
+    ) {
+      continue;
+    }
+    total += ally.manpower;
+  }
+
+  return total;
+}
+
+function countActiveWars(
+  factionId: number,
+  factionById: Map<number, FactionDTO>,
+  relationships: RelationshipDTO[]
+): number {
+  let wars = 0;
+  for (const rel of relationships) {
+    if (rel.state !== "WAR") {
+      continue;
+    }
+    if (rel.factionAId === factionId || rel.factionBId === factionId) {
+      const otherId = rel.factionAId === factionId ? rel.factionBId : rel.factionAId;
+      const other = factionById.get(otherId);
+      if (other && other.status === "ACTIVE") {
+        wars += 1;
+      }
+    }
+  }
+  return wars;
+}
+
 function runDiplomacyPhase(
   world: WorldDTO,
   factionById: Map<number, FactionDTO>,
   relationships: RelationshipDTO[],
+  relByPair: Map<string, RelationshipDTO>,
   events: NewEventLogInput[],
   rng: SeededRng
 ): void {
+  const activeAlliesStartOfTick = new Map<number, number[]>();
+  const warEnemiesStartOfTick = new Map<number, Set<number>>();
+
+  for (const rel of relationships) {
+    const a = factionById.get(rel.factionAId);
+    const b = factionById.get(rel.factionBId);
+    if (!a || !b || a.status !== "ACTIVE" || b.status !== "ACTIVE") {
+      continue;
+    }
+    if (rel.state === "ALLIED") {
+      addAdjacency(activeAlliesStartOfTick, a.id, b.id);
+      addAdjacency(activeAlliesStartOfTick, b.id, a.id);
+    } else if (rel.state === "WAR") {
+      addSetMember(warEnemiesStartOfTick, a.id, b.id);
+      addSetMember(warEnemiesStartOfTick, b.id, a.id);
+    }
+  }
+
+  const newWars: Array<{
+    aggressor: FactionDTO;
+    defender: FactionDTO;
+    rel: RelationshipDTO;
+  }> = [];
+  const trucesThisTick = new Set<string>();
+
   for (const rel of relationships) {
     const a = factionById.get(rel.factionAId);
     const b = factionById.get(rel.factionBId);
@@ -370,6 +641,18 @@ function runDiplomacyPhase(
       delta = Math.round(rng.range(-5, -1));
     } else if (rel.state === "ALLIED") {
       delta = Math.round(rng.range(-1, 2) - (avgAgg > 0.56 ? 1 : 0));
+
+      // Fighting a common active enemy strengthens allied cohesion.
+      const aEnemies = warEnemiesStartOfTick.get(a.id);
+      const bEnemies = warEnemiesStartOfTick.get(b.id);
+      if (aEnemies && bEnemies) {
+        for (const enemyId of aEnemies) {
+          if (bEnemies.has(enemyId)) {
+            delta += 1;
+            break;
+          }
+        }
+      }
 
       const envy =
         (a.food === 0 && b.food > 500) || (b.food === 0 && a.food > 500);
@@ -454,15 +737,33 @@ function runDiplomacyPhase(
       if (warEligible) {
         const hostility = Math.max(0, (-rel.opinion - 15) / 85);
         const desperationBonus = a.food === 0 || b.food === 0 ? 0.08 : 0;
-        const warChance = clamp(0.04 + avgAgg * 0.14 * hostility + desperationBonus, 0, 0.32);
+        const aScore = a.aggression + (a.food === 0 ? 0.2 : 0) + rng.range(0, 0.1);
+        const bScore = b.aggression + (b.food === 0 ? 0.2 : 0) + rng.range(0, 0.1);
+        const aggressor = aScore >= bScore ? a : b;
+        const defender = aggressor.id === a.id ? b : a;
+
+        const defenderAlliesManpower = getPotentialDefenderManpower(
+          defender.id,
+          aggressor.id,
+          factionById,
+          activeAlliesStartOfTick,
+          warEnemiesStartOfTick,
+          relByPair
+        );
+        const deterrenceRatio = defenderAlliesManpower / Math.max(1, aggressor.manpower);
+        const deterrenceMult =
+          defenderAlliesManpower > 0 ? 1 / (1 + deterrenceRatio * 0.35) : 1;
+
+        const warChance = clamp(
+          (0.04 + avgAgg * 0.14 * hostility + desperationBonus) * deterrenceMult,
+          0,
+          0.32
+        );
 
         if (rng.next() < warChance) {
           rel.state = "WAR";
           rel.opinion = clamp(rel.opinion - 12, -100, 100);
-          const aScore = a.aggression + (a.food === 0 ? 0.2 : 0) + rng.range(0, 0.1);
-          const bScore = b.aggression + (b.food === 0 ? 0.2 : 0) + rng.range(0, 0.1);
-          const aggressor = aScore >= bScore ? a : b;
-          const defender = aggressor.id === a.id ? b : a;
+          newWars.push({ aggressor, defender, rel });
           events.push({
             year: world.year,
             month: world.month,
@@ -502,6 +803,7 @@ function runDiplomacyPhase(
       if (rng.next() < peaceChance) {
         rel.state = "NEUTRAL";
         rel.opinion = clamp(rel.opinion + 28, -100, 100);
+        trucesThisTick.add(makePairKey(rel.factionAId, rel.factionBId));
         events.push({
           year: world.year,
           month: world.month,
@@ -511,12 +813,184 @@ function runDiplomacyPhase(
       }
     }
   }
+
+  // Post-loop defensive call to arms (does not chain-call allies of allies).
+  for (const { aggressor, defender, rel: relAggDef } of newWars) {
+    if (
+      aggressor.status !== "ACTIVE" ||
+      defender.status !== "ACTIVE" ||
+      relAggDef.state !== "WAR"
+    ) {
+      continue;
+    }
+
+    const allyIds: number[] = [];
+    for (const rel of relationships) {
+      if (rel.state !== "ALLIED") {
+        continue;
+      }
+      if (rel.factionAId === defender.id) {
+        allyIds.push(rel.factionBId);
+      } else if (rel.factionBId === defender.id) {
+        allyIds.push(rel.factionAId);
+      }
+    }
+    allyIds.sort((a, b) => a - b);
+
+    for (const allyId of allyIds) {
+      if (allyId === aggressor.id || allyId === defender.id) {
+        continue;
+      }
+      const ally = factionById.get(allyId);
+      if (!ally || ally.status !== "ACTIVE") {
+        continue;
+      }
+
+      const relDefAlly = relByPair.get(makePairKey(defender.id, allyId));
+      const relAggAlly = relByPair.get(makePairKey(aggressor.id, allyId));
+      if (!relDefAlly || relDefAlly.state !== "ALLIED" || !relAggAlly) {
+        continue;
+      }
+
+      if (relAggAlly.state === "WAR") {
+        continue;
+      }
+
+      const allyExhausted =
+        ally.manpower < 180 || (ally.food === 0 && ally.gold === 0);
+
+      if (relAggAlly.state === "ALLIED") {
+        // Conflicted alliance: sworn to both aggressor and defender.
+        const sidesWithDefender =
+          !allyExhausted && relDefAlly.opinion >= relAggAlly.opinion;
+
+        if (sidesWithDefender) {
+          relAggAlly.state = "WAR";
+          relAggAlly.opinion = clamp(relAggAlly.opinion - 30, -100, 100);
+          relDefAlly.opinion = clamp(relDefAlly.opinion + 12, -100, 100);
+          events.push({
+            year: world.year,
+            month: world.month,
+            category: "WAR",
+            summary: `${ally.name} broke its alliance with ${aggressor.name} to defend ${defender.name} against the aggression (opinion ${relAggAlly.opinion})!`,
+          });
+        } else {
+          relDefAlly.state = "NEUTRAL";
+          relDefAlly.opinion = clamp(relDefAlly.opinion - 25, -100, 100);
+          relAggAlly.opinion = clamp(relAggAlly.opinion - 10, -100, 100);
+          events.push({
+            year: world.year,
+            month: world.month,
+            category: "DIPLOMACY",
+            summary: `Caught between two allies, ${ally.name} refused to defend ${defender.name} against ${aggressor.name}, ending their alliance (opinion ${relDefAlly.opinion}).`,
+          });
+          if (relAggAlly.opinion < 25) {
+            relAggAlly.state = "NEUTRAL";
+            events.push({
+              year: world.year,
+              month: world.month,
+              category: "DIPLOMACY",
+              summary: `The alliance between ${ally.name} and ${aggressor.name} dissolved amid rising distrust.`,
+            });
+          }
+        }
+        continue;
+      }
+
+      // relAggAlly.state === "NEUTRAL"
+      if (trucesThisTick.has(makePairKey(aggressor.id, ally.id))) {
+        events.push({
+          year: world.year,
+          month: world.month,
+          category: "DIPLOMACY",
+          summary: `${ally.name} abstained from ${defender.name}'s defense against ${aggressor.name} due to its freshly signed truce.`,
+        });
+        continue;
+      }
+
+      const allyActiveWars = countActiveWars(ally.id, factionById, relationships);
+      let honorChance = allyExhausted ? 0.25 : 0.78;
+      if (!allyExhausted) {
+        honorChance += (relDefAlly.opinion - 25) / 150;
+        if (relAggAlly.opinion > 25) {
+          honorChance -= ((relAggAlly.opinion - 25) / 75) * 0.25;
+        }
+        if (ally.manpower < 300 || ally.food === 0 || ally.gold === 0) {
+          honorChance -= 0.18;
+        }
+        honorChance -= Math.min(0.3, allyActiveWars * 0.15);
+      }
+      honorChance = clamp(honorChance, 0.15, 0.95);
+
+      if (rng.next() < honorChance) {
+        relAggAlly.state = "WAR";
+        relAggAlly.opinion = clamp(relAggAlly.opinion - 15, -100, 100);
+        relDefAlly.opinion = clamp(relDefAlly.opinion + 10, -100, 100);
+        events.push({
+          year: world.year,
+          month: world.month,
+          category: "WAR",
+          summary: `${ally.name} honored its defensive alliance with ${defender.name} and declared war on ${aggressor.name} (opinion ${relAggAlly.opinion})!`,
+        });
+      } else {
+        relDefAlly.state = "NEUTRAL";
+        relDefAlly.opinion = clamp(relDefAlly.opinion - 30, -100, 100);
+        events.push({
+          year: world.year,
+          month: world.month,
+          category: "DIPLOMACY",
+          summary: `${ally.name} refused ${defender.name}'s call to arms against ${aggressor.name}, shattering their alliance (opinion ${relDefAlly.opinion}).`,
+        });
+      }
+    }
+  }
+}
+
+function countCoBelligerentAllies(
+  factionId: number,
+  enemyId: number,
+  factionById: Map<number, FactionDTO>,
+  relationships: RelationshipDTO[],
+  relByPair: Map<string, RelationshipDTO>
+): number {
+  const counted = new Set<number>();
+
+  for (const rel of relationships) {
+    if (rel.state !== "ALLIED") {
+      continue;
+    }
+    let allyId: number | null = null;
+    if (rel.factionAId === factionId) {
+      allyId = rel.factionBId;
+    } else if (rel.factionBId === factionId) {
+      allyId = rel.factionAId;
+    }
+    if (
+      allyId === null ||
+      allyId === enemyId ||
+      allyId === factionId ||
+      counted.has(allyId)
+    ) {
+      continue;
+    }
+    const ally = factionById.get(allyId);
+    if (!ally || ally.status !== "ACTIVE") {
+      continue;
+    }
+    const relWithEnemy = relByPair.get(makePairKey(allyId, enemyId));
+    if (relWithEnemy?.state === "WAR") {
+      counted.add(allyId);
+    }
+  }
+
+  return counted.size;
 }
 
 function runConflictPhase(
   world: WorldDTO,
   factionById: Map<number, FactionDTO>,
   relationships: RelationshipDTO[],
+  relByPair: Map<string, RelationshipDTO>,
   events: NewEventLogInput[],
   rng: SeededRng,
   collapseFaction: (faction: FactionDTO) => void
@@ -537,14 +1011,23 @@ function runConflictPhase(
 
     const moraleA = (a.gold === 0 ? 0.78 : 1.0) * (a.food === 0 ? 0.75 : 1.0);
     const moraleB = (b.gold === 0 ? 0.78 : 1.0) * (b.food === 0 ? 0.75 : 1.0);
-    const powerA = a.manpower * moraleA * rng.range(0.75, 1.25);
-    const powerB = b.manpower * moraleB * rng.range(0.75, 1.25);
+    const alliesA = countCoBelligerentAllies(a.id, b.id, factionById, relationships, relByPair);
+    const alliesB = countCoBelligerentAllies(b.id, a.id, factionById, relationships, relByPair);
+    const coordA = getAllyCoordinationMultiplier(alliesA);
+    const coordB = getAllyCoordinationMultiplier(alliesB);
+    const powerA = a.manpower * moraleA * coordA * rng.range(0.75, 1.25);
+    const powerB = b.manpower * moraleB * coordB * rng.range(0.75, 1.25);
 
     const aWon = powerA >= powerB;
     const winner = aWon ? a : b;
     const loser = aWon ? b : a;
     const winnerPower = aWon ? powerA : powerB;
     const loserPower = aWon ? powerB : powerA;
+    const winnerAllies = aWon ? alliesA : alliesB;
+    const alliedNote =
+      winnerAllies > 0
+        ? ` with support from ${winnerAllies} ${winnerAllies === 1 ? "ally" : "allies"}`
+        : "";
 
     const dominance = clamp(winnerPower / Math.max(1, loserPower), 1, 2.0);
     const rawLoserLoss = Math.max(
@@ -585,7 +1068,7 @@ function runConflictPhase(
         year: world.year,
         month: world.month,
         category: "COLLAPSE",
-        summary: `${loser.name} fell to ${winner.name} in decisive battle; spoils seized: ${spoilsGold} gold, ${spoilsFood} food.`,
+        summary: `${loser.name} fell to ${winner.name}${alliedNote} in decisive battle; spoils seized: ${spoilsGold} gold, ${spoilsFood} food.`,
       });
     } else if (!winnerAlive && loserAlive) {
       const spoilsGold = winner.gold;
@@ -598,7 +1081,7 @@ function runConflictPhase(
         year: world.year,
         month: world.month,
         category: "COLLAPSE",
-        summary: `${winner.name} collapsed from catastrophic losses despite winning the field against ${loser.name}; ${loser.name} survived and seized ${spoilsGold} gold, ${spoilsFood} food.`,
+        summary: `${winner.name} collapsed from catastrophic losses despite winning the field${alliedNote} against ${loser.name}; ${loser.name} survived and seized ${spoilsGold} gold, ${spoilsFood} food.`,
       });
     } else if (!winnerAlive && !loserAlive) {
       collapseFaction(winner);
@@ -622,7 +1105,7 @@ function runConflictPhase(
         year: world.year,
         month: world.month,
         category: "WAR",
-        summary: `${winner.name} bested ${loser.name} (losses: ${actualWinnerLoss} vs ${actualLoserLoss}), looting ${lootGold} gold and ${lootFood} food.`,
+        summary: `${winner.name} bested ${loser.name}${alliedNote} (losses: ${actualWinnerLoss} vs ${actualLoserLoss}), looting ${lootGold} gold and ${lootFood} food.`,
       });
     }
   }
