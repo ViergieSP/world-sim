@@ -18,6 +18,7 @@ import {
   IRRIGATION_UPKEEP_PER_LEVEL,
   NewEventLogInput,
   RelationshipDTO,
+  RelationshipState,
   TickResult,
   WorldDTO,
   WorldSnapshot,
@@ -529,16 +530,17 @@ function getPotentialDefenderManpower(
   defenderId: number,
   aggressorId: number,
   factionById: Map<number, FactionDTO>,
-  activeAlliesStartOfTick: Map<number, number[]>,
-  warEnemiesStartOfTick: Map<number, Set<number>>,
-  relByPair: Map<string, RelationshipDTO>
+  settledAllies: Map<number, number[]>,
+  settledWarEnemies: Map<number, Set<number>>,
+  trucesThisTick: Set<string>,
+  settledRels: Map<string, { state: RelationshipState; opinion: number }>
 ): number {
-  const allyIds = activeAlliesStartOfTick.get(defenderId);
+  const allyIds = settledAllies.get(defenderId);
   if (!allyIds) {
     return 0;
   }
 
-  const aggressorEnemies = warEnemiesStartOfTick.get(aggressorId);
+  const aggressorEnemies = settledWarEnemies.get(aggressorId);
   let total = 0;
 
   for (const allyId of allyIds) {
@@ -552,17 +554,23 @@ function getPotentialDefenderManpower(
     if (aggressorEnemies?.has(allyId)) {
       continue;
     }
-    const relDefAlly = relByPair.get(makePairKey(defenderId, allyId));
-    const relAggAlly = relByPair.get(makePairKey(aggressorId, allyId));
+    if (trucesThisTick.has(makePairKey(aggressorId, allyId))) {
+      continue;
+    }
+    const relDefAlly = settledRels.get(makePairKey(defenderId, allyId));
+    const relAggAlly = settledRels.get(makePairKey(aggressorId, allyId));
     if (!relDefAlly || relDefAlly.state !== "ALLIED") {
       continue;
     }
-    if (
-      relAggAlly &&
-      relAggAlly.state === "ALLIED" &&
-      relDefAlly.opinion < relAggAlly.opinion
-    ) {
+    if (relAggAlly?.state === "WAR") {
       continue;
+    }
+    if (relAggAlly?.state === "ALLIED") {
+      const allyExhausted =
+        ally.manpower < 180 || (ally.food === 0 && ally.gold === 0);
+      if (allyExhausted || relDefAlly.opinion < relAggAlly.opinion) {
+        continue;
+      }
     }
     total += ally.manpower;
   }
@@ -599,7 +607,6 @@ function runDiplomacyPhase(
   events: NewEventLogInput[],
   rng: SeededRng
 ): void {
-  const activeAlliesStartOfTick = new Map<number, number[]>();
   const warEnemiesStartOfTick = new Map<number, Set<number>>();
 
   for (const rel of relationships) {
@@ -608,22 +615,22 @@ function runDiplomacyPhase(
     if (!a || !b || a.status !== "ACTIVE" || b.status !== "ACTIVE") {
       continue;
     }
-    if (rel.state === "ALLIED") {
-      addAdjacency(activeAlliesStartOfTick, a.id, b.id);
-      addAdjacency(activeAlliesStartOfTick, b.id, a.id);
-    } else if (rel.state === "WAR") {
+    if (rel.state === "WAR") {
       addSetMember(warEnemiesStartOfTick, a.id, b.id);
       addSetMember(warEnemiesStartOfTick, b.id, a.id);
     }
   }
 
-  const newWars: Array<{
-    aggressor: FactionDTO;
-    defender: FactionDTO;
+  const warCandidates: Array<{
     rel: RelationshipDTO;
+    a: FactionDTO;
+    b: FactionDTO;
+    avgAgg: number;
   }> = [];
   const trucesThisTick = new Set<string>();
 
+  // Pass 1: Opinion drift, alliance formation/dissolution, and truces settle first
+  // so war-declaration deterrence sees an order-independent diplomatic graph.
   for (const rel of relationships) {
     const a = factionById.get(rel.factionAId);
     const b = factionById.get(rel.factionBId);
@@ -729,48 +736,12 @@ function runDiplomacyPhase(
       }
     }
 
-    // State transitions.
     if (rel.state === "NEUTRAL") {
       const warEligible = rel.opinion <= -35 || (avgAgg >= 0.72 && rel.opinion <= -20);
       const allyEligible = rel.opinion >= 50 && avgAgg <= 0.68;
 
       if (warEligible) {
-        const hostility = Math.max(0, (-rel.opinion - 15) / 85);
-        const desperationBonus = a.food === 0 || b.food === 0 ? 0.08 : 0;
-        const aScore = a.aggression + (a.food === 0 ? 0.2 : 0) + rng.range(0, 0.1);
-        const bScore = b.aggression + (b.food === 0 ? 0.2 : 0) + rng.range(0, 0.1);
-        const aggressor = aScore >= bScore ? a : b;
-        const defender = aggressor.id === a.id ? b : a;
-
-        const defenderAlliesManpower = getPotentialDefenderManpower(
-          defender.id,
-          aggressor.id,
-          factionById,
-          activeAlliesStartOfTick,
-          warEnemiesStartOfTick,
-          relByPair
-        );
-        const deterrenceRatio = defenderAlliesManpower / Math.max(1, aggressor.manpower);
-        const deterrenceMult =
-          defenderAlliesManpower > 0 ? 1 / (1 + deterrenceRatio * 0.35) : 1;
-
-        const warChance = clamp(
-          (0.04 + avgAgg * 0.14 * hostility + desperationBonus) * deterrenceMult,
-          0,
-          0.32
-        );
-
-        if (rng.next() < warChance) {
-          rel.state = "WAR";
-          rel.opinion = clamp(rel.opinion - 12, -100, 100);
-          newWars.push({ aggressor, defender, rel });
-          events.push({
-            year: world.year,
-            month: world.month,
-            category: "WAR",
-            summary: `${aggressor.name} declared war on ${defender.name} (opinion ${rel.opinion})!`,
-          });
-        }
+        warCandidates.push({ rel, a, b, avgAgg });
       } else if (allyEligible) {
         const allyChance = 0.08 + ((rel.opinion - 50) / 50) * 0.12;
         if (rng.next() < allyChance) {
@@ -811,6 +782,76 @@ function runDiplomacyPhase(
           summary: `${a.name} and ${b.name} signed a truce, ending their conflict.`,
         });
       }
+    }
+  }
+
+  // Pass 2: Snapshot settled diplomatic state before evaluating war declarations.
+  const settledAllies = new Map<number, number[]>();
+  const settledWarEnemies = new Map<number, Set<number>>();
+  const settledRels = new Map<string, { state: RelationshipState; opinion: number }>();
+
+  for (const rel of relationships) {
+    const a = factionById.get(rel.factionAId);
+    const b = factionById.get(rel.factionBId);
+    if (!a || !b || a.status !== "ACTIVE" || b.status !== "ACTIVE") {
+      continue;
+    }
+    settledRels.set(makePairKey(a.id, b.id), {
+      state: rel.state,
+      opinion: rel.opinion,
+    });
+    if (rel.state === "ALLIED") {
+      addAdjacency(settledAllies, a.id, b.id);
+      addAdjacency(settledAllies, b.id, a.id);
+    } else if (rel.state === "WAR") {
+      addSetMember(settledWarEnemies, a.id, b.id);
+      addSetMember(settledWarEnemies, b.id, a.id);
+    }
+  }
+
+  const newWars: Array<{
+    aggressor: FactionDTO;
+    defender: FactionDTO;
+    rel: RelationshipDTO;
+  }> = [];
+
+  for (const { rel, a, b, avgAgg } of warCandidates) {
+    const hostility = Math.max(0, (-rel.opinion - 15) / 85);
+    const desperationBonus = a.food === 0 || b.food === 0 ? 0.08 : 0;
+    const aScore = a.aggression + (a.food === 0 ? 0.2 : 0) + rng.range(0, 0.1);
+    const bScore = b.aggression + (b.food === 0 ? 0.2 : 0) + rng.range(0, 0.1);
+    const aggressor = aScore >= bScore ? a : b;
+    const defender = aggressor.id === a.id ? b : a;
+
+    const defenderAlliesManpower = getPotentialDefenderManpower(
+      defender.id,
+      aggressor.id,
+      factionById,
+      settledAllies,
+      settledWarEnemies,
+      trucesThisTick,
+      settledRels
+    );
+    const deterrenceRatio = defenderAlliesManpower / Math.max(1, aggressor.manpower);
+    const deterrenceMult =
+      defenderAlliesManpower > 0 ? 1 / (1 + deterrenceRatio * 0.35) : 1;
+
+    const warChance = clamp(
+      (0.04 + avgAgg * 0.14 * hostility + desperationBonus) * deterrenceMult,
+      0,
+      0.32
+    );
+
+    if (rng.next() < warChance) {
+      rel.state = "WAR";
+      rel.opinion = clamp(rel.opinion - 12, -100, 100);
+      newWars.push({ aggressor, defender, rel });
+      events.push({
+        year: world.year,
+        month: world.month,
+        category: "WAR",
+        summary: `${aggressor.name} declared war on ${defender.name} (opinion ${rel.opinion})!`,
+      });
     }
   }
 
