@@ -40,6 +40,19 @@ function makePairKey(idA: number, idB: number): string {
   return idA < idB ? `${idA}:${idB}` : `${idB}:${idA}`;
 }
 
+function shiftOpinionIntoRegime(
+  opinion: number,
+  penalty: number,
+  anchor: number,
+  slopeAboveAnchor: number
+): number {
+  const shifted =
+    opinion <= anchor
+      ? opinion - penalty
+      : anchor - penalty + Math.round((opinion - anchor) * slopeAboveAnchor);
+  return clamp(shifted, -100, 100);
+}
+
 function addAdjacency(map: Map<number, number[]>, fromId: number, toId: number): void {
   const existing = map.get(fromId);
   if (existing) {
@@ -964,7 +977,7 @@ function runDiplomacyPhase(
 
     if (sidesWithDefender) {
       relAggAlly.state = "WAR";
-      relAggAlly.opinion = clamp(relAggAlly.opinion - 30, -100, 100);
+      relAggAlly.opinion = shiftOpinionIntoRegime(relAggAlly.opinion, 30, 0, 0.25);
       relDefAlly.opinion = clamp(relDefAlly.opinion + 12, -100, 100);
       events.push({
         year: world.year,
@@ -974,7 +987,7 @@ function runDiplomacyPhase(
       });
     } else {
       relDefAlly.state = "NEUTRAL";
-      relDefAlly.opinion = clamp(relDefAlly.opinion - 25, -100, 100);
+      relDefAlly.opinion = shiftOpinionIntoRegime(relDefAlly.opinion, 25, 25, 0.25);
       relAggAlly.opinion = clamp(relAggAlly.opinion - 10, -100, 100);
       events.push({
         year: world.year,
@@ -1120,7 +1133,7 @@ function runDiplomacyPhase(
       continue;
     }
     relDefAlly.state = "NEUTRAL";
-    relDefAlly.opinion = clamp(relDefAlly.opinion - 30, -100, 100);
+    relDefAlly.opinion = shiftOpinionIntoRegime(relDefAlly.opinion, 30, 25, 0.25);
     events.push({
       year: world.year,
       month: world.month,
@@ -1138,7 +1151,7 @@ function runDiplomacyPhase(
       continue;
     }
     relAggAlly.state = "WAR";
-    relAggAlly.opinion = clamp(relAggAlly.opinion - 15, -100, 100);
+    relAggAlly.opinion = shiftOpinionIntoRegime(relAggAlly.opinion, 15, 0, 0.13);
     relDefAlly.opinion = clamp(relDefAlly.opinion + 10, -100, 100);
     events.push({
       year: world.year,
