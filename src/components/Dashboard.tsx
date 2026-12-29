@@ -157,6 +157,7 @@ export function Dashboard({
   const filterAbortRef = useRef<AbortController | null>(null);
   const filterReqIdRef = useRef(0);
   const mutationInFlightRef = useRef(false);
+  const resetButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const cancelPendingFilterFetch = useCallback(() => {
     filterAbortRef.current?.abort();
@@ -169,6 +170,40 @@ export function Dashboard({
       filterAbortRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!confirmReset) return;
+
+    const timeoutId = window.setTimeout(() => {
+      setConfirmReset(false);
+    }, 4000);
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        resetButtonRef.current &&
+        event.target instanceof Node &&
+        resetButtonRef.current.contains(event.target)
+      ) {
+        return;
+      }
+      setConfirmReset(false);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setConfirmReset(false);
+      }
+    };
+
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [confirmReset]);
 
   const fetchFilteredState = useCallback(async (filter: CategoryFilter): Promise<boolean> => {
     filterAbortRef.current?.abort();
@@ -286,6 +321,7 @@ export function Dashboard({
   const handleCategoryChange = async (next: CategoryFilter) => {
     if (mutationInFlightRef.current) return;
     setError(null);
+    setConfirmReset(false);
     try {
       const applied = await fetchFilteredState(next);
       if (applied) {
@@ -474,6 +510,7 @@ export function Dashboard({
             {busyAction === "10y" ? "Simulating..." : "+10 Years"}
           </button>
           <button
+            ref={resetButtonRef}
             onClick={handleReset}
             onBlur={() => setConfirmReset(false)}
             disabled={isBusy}
