@@ -168,16 +168,17 @@ function runEconomyPhase(
   const activeAllies = new Map<number, number[]>();
 
   for (const rel of relationships) {
+    const a = factionById.get(rel.factionAId);
+    const b = factionById.get(rel.factionBId);
+    if (!a || !b || a.status !== "ACTIVE" || b.status !== "ACTIVE") {
+      continue;
+    }
     if (rel.state === "WAR") {
       factionsAtWar.add(rel.factionAId);
       factionsAtWar.add(rel.factionBId);
     } else if (rel.state === "ALLIED") {
-      const a = factionById.get(rel.factionAId);
-      const b = factionById.get(rel.factionBId);
-      if (a && b && a.status === "ACTIVE" && b.status === "ACTIVE") {
-        addAdjacency(activeAllies, a.id, b.id);
-        addAdjacency(activeAllies, b.id, a.id);
-      }
+      addAdjacency(activeAllies, a.id, b.id);
+      addAdjacency(activeAllies, b.id, a.id);
     }
   }
   for (const allyIds of activeAllies.values()) {
