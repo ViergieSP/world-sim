@@ -855,8 +855,174 @@ function runDiplomacyPhase(
     }
   }
 
-  // Post-loop defensive call to arms (does not chain-call allies of allies).
-  for (const { aggressor, defender, rel: relAggDef } of newWars) {
+  // Pass 3: Post-loop defensive call to arms (does not chain-call allies of allies).
+  const sortedNewWars = [...newWars].sort(
+    (w1, w2) => w1.defender.id - w2.defender.id || w1.aggressor.id - w2.aggressor.id
+  );
+  const newAggressorIds = new Set(sortedNewWars.map((w) => w.aggressor.id));
+
+  // Sub-pass 3A: Resolve conflicted alliances first against frozen pre-call opinions
+  // so an ally breaking with a same-tick aggressor cannot also defend that aggressor in 3B.
+  const preConflictedOpinion = new Map<string, number>();
+  for (const rel of relationships) {
+    preConflictedOpinion.set(makePairKey(rel.factionAId, rel.factionBId), rel.opinion);
+  }
+
+  interface ConflictedCall {
+    aggressor: FactionDTO;
+    defender: FactionDTO;
+    ally: FactionDTO;
+    relDefAlly: RelationshipDTO;
+    relAggAlly: RelationshipDTO;
+    preDefOpinion: number;
+    preAggOpinion: number;
+  }
+
+  const conflictedCalls: ConflictedCall[] = [];
+
+  for (const { aggressor, defender, rel: relAggDef } of sortedNewWars) {
+    if (
+      aggressor.status !== "ACTIVE" ||
+      defender.status !== "ACTIVE" ||
+      relAggDef.state !== "WAR"
+    ) {
+      continue;
+    }
+
+    for (const rel of relationships) {
+      if (rel.state !== "ALLIED") {
+        continue;
+      }
+      let allyId: number | null = null;
+      if (rel.factionAId === defender.id) {
+        allyId = rel.factionBId;
+      } else if (rel.factionBId === defender.id) {
+        allyId = rel.factionAId;
+      }
+      if (allyId === null || allyId === aggressor.id || allyId === defender.id) {
+        continue;
+      }
+      const ally = factionById.get(allyId);
+      if (!ally || ally.status !== "ACTIVE") {
+        continue;
+      }
+      const relDefAlly = relByPair.get(makePairKey(defender.id, allyId));
+      const relAggAlly = relByPair.get(makePairKey(aggressor.id, allyId));
+      if (
+        !relDefAlly ||
+        relDefAlly.state !== "ALLIED" ||
+        !relAggAlly ||
+        relAggAlly.state !== "ALLIED"
+      ) {
+        continue;
+      }
+
+      conflictedCalls.push({
+        aggressor,
+        defender,
+        ally,
+        relDefAlly,
+        relAggAlly,
+        preDefOpinion:
+          preConflictedOpinion.get(makePairKey(defender.id, allyId)) ??
+          relDefAlly.opinion,
+        preAggOpinion:
+          preConflictedOpinion.get(makePairKey(aggressor.id, allyId)) ??
+          relAggAlly.opinion,
+      });
+    }
+  }
+
+  conflictedCalls.sort(
+    (c1, c2) =>
+      Math.max(c2.preDefOpinion, c2.preAggOpinion) -
+        Math.max(c1.preDefOpinion, c1.preAggOpinion) ||
+      c2.preDefOpinion - c1.preDefOpinion ||
+      (newAggressorIds.has(c1.defender.id) ? 1 : 0) -
+        (newAggressorIds.has(c2.defender.id) ? 1 : 0) ||
+      c1.defender.id - c2.defender.id ||
+      c1.aggressor.id - c2.aggressor.id ||
+      c1.ally.id - c2.ally.id
+  );
+
+  for (const {
+    aggressor,
+    defender,
+    ally,
+    relDefAlly,
+    relAggAlly,
+    preDefOpinion,
+    preAggOpinion,
+  } of conflictedCalls) {
+    if (relDefAlly.state !== "ALLIED" || relAggAlly.state !== "ALLIED") {
+      continue;
+    }
+
+    const allyExhausted =
+      ally.manpower < 180 || (ally.food === 0 && ally.gold === 0);
+    const sidesWithDefender = !allyExhausted && preDefOpinion >= preAggOpinion;
+
+    if (sidesWithDefender) {
+      relAggAlly.state = "WAR";
+      relAggAlly.opinion = clamp(relAggAlly.opinion - 30, -100, 100);
+      relDefAlly.opinion = clamp(relDefAlly.opinion + 12, -100, 100);
+      events.push({
+        year: world.year,
+        month: world.month,
+        category: "WAR",
+        summary: `${ally.name} broke its alliance with ${aggressor.name} to defend ${defender.name} against the aggression (opinion ${relAggAlly.opinion})!`,
+      });
+    } else {
+      relDefAlly.state = "NEUTRAL";
+      relDefAlly.opinion = clamp(relDefAlly.opinion - 25, -100, 100);
+      relAggAlly.opinion = clamp(relAggAlly.opinion - 10, -100, 100);
+      events.push({
+        year: world.year,
+        month: world.month,
+        category: "DIPLOMACY",
+        summary: `Caught between two allies, ${ally.name} refused to defend ${defender.name} against ${aggressor.name}, ending their alliance (opinion ${relDefAlly.opinion}).`,
+      });
+      if (relAggAlly.opinion < 25) {
+        relAggAlly.state = "NEUTRAL";
+        events.push({
+          year: world.year,
+          month: world.month,
+          category: "DIPLOMACY",
+          summary: `The alliance between ${ally.name} and ${aggressor.name} dissolved amid rising distrust.`,
+        });
+      }
+    }
+  }
+
+  // Sub-pass 3B: Evaluate remaining defensive calls against a frozen post-3A snapshot,
+  // then commit refusals before war entries.
+  const pre3BOpinion = new Map<string, number>();
+  const pre3BActiveWars = new Map<number, number>();
+  for (const rel of relationships) {
+    pre3BOpinion.set(makePairKey(rel.factionAId, rel.factionBId), rel.opinion);
+  }
+  for (const faction of factionById.values()) {
+    if (faction.status === "ACTIVE") {
+      pre3BActiveWars.set(
+        faction.id,
+        countActiveWars(faction.id, factionById, relationships)
+      );
+    }
+  }
+
+  interface CallDecision {
+    aggressor: FactionDTO;
+    defender: FactionDTO;
+    ally: FactionDTO;
+    relDefAlly: RelationshipDTO;
+    relAggAlly: RelationshipDTO;
+    honored: boolean;
+  }
+
+  const callDecisions: CallDecision[] = [];
+  const alliesEnteringWarAgainst = new Set<string>();
+
+  for (const { aggressor, defender, rel: relAggDef } of sortedNewWars) {
     if (
       aggressor.status !== "ACTIVE" ||
       defender.status !== "ACTIVE" ||
@@ -892,53 +1058,10 @@ function runDiplomacyPhase(
       if (!relDefAlly || relDefAlly.state !== "ALLIED" || !relAggAlly) {
         continue;
       }
-
-      if (relAggAlly.state === "WAR") {
+      if (relAggAlly.state !== "NEUTRAL") {
         continue;
       }
 
-      const allyExhausted =
-        ally.manpower < 180 || (ally.food === 0 && ally.gold === 0);
-
-      if (relAggAlly.state === "ALLIED") {
-        // Conflicted alliance: sworn to both aggressor and defender.
-        const sidesWithDefender =
-          !allyExhausted && relDefAlly.opinion >= relAggAlly.opinion;
-
-        if (sidesWithDefender) {
-          relAggAlly.state = "WAR";
-          relAggAlly.opinion = clamp(relAggAlly.opinion - 30, -100, 100);
-          relDefAlly.opinion = clamp(relDefAlly.opinion + 12, -100, 100);
-          events.push({
-            year: world.year,
-            month: world.month,
-            category: "WAR",
-            summary: `${ally.name} broke its alliance with ${aggressor.name} to defend ${defender.name} against the aggression (opinion ${relAggAlly.opinion})!`,
-          });
-        } else {
-          relDefAlly.state = "NEUTRAL";
-          relDefAlly.opinion = clamp(relDefAlly.opinion - 25, -100, 100);
-          relAggAlly.opinion = clamp(relAggAlly.opinion - 10, -100, 100);
-          events.push({
-            year: world.year,
-            month: world.month,
-            category: "DIPLOMACY",
-            summary: `Caught between two allies, ${ally.name} refused to defend ${defender.name} against ${aggressor.name}, ending their alliance (opinion ${relDefAlly.opinion}).`,
-          });
-          if (relAggAlly.opinion < 25) {
-            relAggAlly.state = "NEUTRAL";
-            events.push({
-              year: world.year,
-              month: world.month,
-              category: "DIPLOMACY",
-              summary: `The alliance between ${ally.name} and ${aggressor.name} dissolved amid rising distrust.`,
-            });
-          }
-        }
-        continue;
-      }
-
-      // relAggAlly.state === "NEUTRAL"
       if (trucesThisTick.has(makePairKey(aggressor.id, ally.id))) {
         events.push({
           year: world.year,
@@ -949,12 +1072,19 @@ function runDiplomacyPhase(
         continue;
       }
 
-      const allyActiveWars = countActiveWars(ally.id, factionById, relationships);
+      const defOp =
+        pre3BOpinion.get(makePairKey(defender.id, allyId)) ?? relDefAlly.opinion;
+      const aggOp =
+        pre3BOpinion.get(makePairKey(aggressor.id, allyId)) ?? relAggAlly.opinion;
+      const allyActiveWars = pre3BActiveWars.get(ally.id) ?? 0;
+      const allyExhausted =
+        ally.manpower < 180 || (ally.food === 0 && ally.gold === 0);
+
       let honorChance = allyExhausted ? 0.25 : 0.78;
       if (!allyExhausted) {
-        honorChance += (relDefAlly.opinion - 25) / 150;
-        if (relAggAlly.opinion > 25) {
-          honorChance -= ((relAggAlly.opinion - 25) / 75) * 0.25;
+        honorChance += (defOp - 25) / 150;
+        if (aggOp > 25) {
+          honorChance -= ((aggOp - 25) / 75) * 0.25;
         }
         if (ally.manpower < 300 || ally.food === 0 || ally.gold === 0) {
           honorChance -= 0.18;
@@ -963,27 +1093,59 @@ function runDiplomacyPhase(
       }
       honorChance = clamp(honorChance, 0.15, 0.95);
 
-      if (rng.next() < honorChance) {
-        relAggAlly.state = "WAR";
-        relAggAlly.opinion = clamp(relAggAlly.opinion - 15, -100, 100);
-        relDefAlly.opinion = clamp(relDefAlly.opinion + 10, -100, 100);
-        events.push({
-          year: world.year,
-          month: world.month,
-          category: "WAR",
-          summary: `${ally.name} honored its defensive alliance with ${defender.name} and declared war on ${aggressor.name} (opinion ${relAggAlly.opinion})!`,
-        });
-      } else {
-        relDefAlly.state = "NEUTRAL";
-        relDefAlly.opinion = clamp(relDefAlly.opinion - 30, -100, 100);
-        events.push({
-          year: world.year,
-          month: world.month,
-          category: "DIPLOMACY",
-          summary: `${ally.name} refused ${defender.name}'s call to arms against ${aggressor.name}, shattering their alliance (opinion ${relDefAlly.opinion}).`,
-        });
+      const honored = rng.next() < honorChance;
+      if (honored) {
+        alliesEnteringWarAgainst.add(`${ally.id}:${aggressor.id}`);
       }
+      callDecisions.push({
+        aggressor,
+        defender,
+        ally,
+        relDefAlly,
+        relAggAlly,
+        honored,
+      });
     }
+  }
+
+  for (const decision of callDecisions) {
+    if (decision.honored) {
+      continue;
+    }
+    const { aggressor, defender, ally, relDefAlly } = decision;
+    if (alliesEnteringWarAgainst.has(`${ally.id}:${aggressor.id}`)) {
+      continue;
+    }
+    if (relDefAlly.state !== "ALLIED") {
+      continue;
+    }
+    relDefAlly.state = "NEUTRAL";
+    relDefAlly.opinion = clamp(relDefAlly.opinion - 30, -100, 100);
+    events.push({
+      year: world.year,
+      month: world.month,
+      category: "DIPLOMACY",
+      summary: `${ally.name} refused ${defender.name}'s call to arms against ${aggressor.name}, shattering their alliance (opinion ${relDefAlly.opinion}).`,
+    });
+  }
+
+  for (const decision of callDecisions) {
+    if (!decision.honored) {
+      continue;
+    }
+    const { aggressor, defender, ally, relDefAlly, relAggAlly } = decision;
+    if (relDefAlly.state !== "ALLIED" || relAggAlly.state !== "NEUTRAL") {
+      continue;
+    }
+    relAggAlly.state = "WAR";
+    relAggAlly.opinion = clamp(relAggAlly.opinion - 15, -100, 100);
+    relDefAlly.opinion = clamp(relDefAlly.opinion + 10, -100, 100);
+    events.push({
+      year: world.year,
+      month: world.month,
+      category: "WAR",
+      summary: `${ally.name} honored its defensive alliance with ${defender.name} and declared war on ${aggressor.name} (opinion ${relAggAlly.opinion})!`,
+    });
   }
 }
 
